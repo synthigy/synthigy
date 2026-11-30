@@ -10,7 +10,7 @@
 ;   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
 
 (ns synthigy.apps.guard
-  "App Package Status and Last Error are written by the engine alone; a person's rotation of an App's secret restarts the running App with one the engine mints; a sensitive App Variable's Value reads back only to its App; a variable name is set once per App."
+  "App State is written by the engine alone, an App holds a version once and keeps the images in use, an App with clients stays; a person's rotation of an App's secret restarts the running App with one the engine mints; a sensitive App Variable's Value reads back only to its App; a variable name is set once per App."
   (:require
    [clojure.string :as str]
    [synthigy.apps.deploy :as deploy]
@@ -23,49 +23,258 @@
    [synthigy.dataset.enhance :as enhance]
    [synthigy.dataset.id :as id]
    [synthigy.dataset.sql.naming :as naming]
-   [synthigy.dataset.sql.query :as query]))
+   [synthigy.dataset.sql.query :as query]
+   [synthigy.json :as json]))
 
-(defn engine-columns
-  "Column keys of the package attributes only the engine writes, from the deployed model."
-  []
-  (let [owned #{(id/data :apps.package/status) (id/data :apps.package/last-error)}]
-    (into #{}
-          (comp (filter #(owned (id/extract %))) (map #(keyword (naming/normalize-name (:name %)))))
-          (:attributes (core/get-entity (dataset/deployed-model) (id/entity :apps/package))))))
+(defn table-of [entity]
+  (some-> (core/get-entity (dataset/deployed-model) (id/entity entity)) naming/entity->table-name))
 
-(defn assert-write!
-  "Refuse a principal's write that sets a package's Status or Last Error."
+(defn link-ends
+  "[tmp id on `table`'s side, tmp id on the other side] for each link the write makes through `relation`."
+  [analysis relation table]
+  (for [[{r :relation :as rel} pairs] (concat (:relations/one analysis) (:relations/many analysis))
+        :when (= r (id/relation relation))
+        [from to] pairs]
+    (if (= table (:from/table rel)) [from to] [to from])))
+
+(defn stored-xid
+  "The xid of the stored row a written row names by xid or by one of the unique `ks`; nil for a new row."
+  [entity row ks]
+  (let [k (id/key)]
+    (some (fn [[f v]] (get (access/with-principal nil (dataset/get-entity entity {f v} {k nil})) k))
+          (keep #(when-some [v (get row %)] [% v]) (cons k ks)))))
+
+(defn assert-engine-only!
+  "Refuse a principal's write or delete of App State: only the engine writes it."
+  [x]
+  (when-not (dataset/engine-write?)
+    (throw (ex-info "An App State is written by the engine; read its Status and Last Error"
+                    {:code "ENGINE_OWNED" :rule "apps_state"})))
+  x)
+
+(defmethod enhance/write [Object (id/entity :apps/state :xid)] [_ _ analysis _]
+  (assert-engine-only! analysis))
+
+(defmethod enhance/delete [Object (id/entity :apps/state :xid)] [_ _ data _]
+  (assert-engine-only! data))
+
+(defn app-of-image
+  "The App an image belongs to, read from the App's side."
+  [image-key]
+  (let [k (id/key)]
+    (some (fn [a] (when (some #(= image-key (get % k)) (:images a)) (get a k)))
+          (access/with-principal nil
+            (dataset/search-entity :apps/app nil {k nil :images [{:selections {k nil}}]})))))
+
+(defn assert-image-versions!
+  "Refuse a principal's write that leaves an App with two images of one version."
   [analysis]
   (when-not (dataset/engine-write?)
-    (when-let [e (core/get-entity (dataset/deployed-model) (id/entity :apps/package))]
-      (let [owned (engine-columns)]
-        (doseq [[_ row] (get-in analysis [:entity (naming/entity->table-name e)])
-                column (keys row)
-                :when (owned column)]
-          (throw (ex-info (str "`" (name column) "` of an App Package is written by the engine; set Active and read the Status it reports.")
-                          {:code "ENGINE_OWNED" :rule "apps_status" :attribute (name column)}))))))
+    (let [table (table-of :apps/image)
+          app-table (table-of :apps/app)
+          k (id/key)
+          rows (get-in analysis [:entity table])]
+      (when (seq rows)
+        (let [linked (into {} (for [[i a] (link-ends analysis :apps/app->images table)
+                                    :let [ax (get-in analysis [:entity app-table a k])]
+                                    :when ax]
+                                [i ax]))
+              written (for [[tmp row] rows
+                            :let [x (get row k)
+                                  stored (when x (access/with-principal nil
+                                                   (dataset/get-entity :apps/image {k x} {:version nil})))
+                                  app (or (linked tmp) (when x (app-of-image x)))
+                                  v (if (contains? row :version) (:version row) (:version stored))]
+                            :when (and app v)]
+                        {:app app :version v :id x})]
+          (doseq [[app ws] (group-by :app written)
+                  :let [mine (set (keep :id ws))
+                        others (remove #(mine (get % k))
+                                       (:images (access/with-principal nil
+                                                  (dataset/get-entity :apps/app {k app} {:images [{:selections {k nil :version nil}}]}))))
+                        twice (keep (fn [[v c]] (when (> c 1) v)) (frequencies (concat (map :version ws) (keep :version others))))]
+                  :when (seq twice)]
+            (throw (ex-info (str "Version " (str/join ", " twice) " is already an image of this App; publish it under a new version")
+                            {:code "IMAGE_VERSION_TAKEN" :rule "apps_image" :app app :versions (vec twice)})))))))
   analysis)
 
-(defmethod enhance/write [Object (id/entity :apps/package :xid)] [_ _ analysis _]
-  (assert-write! analysis))
+(defn assert-image-delete!
+  "Refuse a principal's delete of an App's active image or of an image a client runs."
+  [data]
+  (when-not (dataset/engine-write?)
+    (let [k (id/key)
+          x (get data k)]
+      (when-not x
+        (throw (ex-info "Delete App Images one at a time, by id" {:code "DELETE_FORBIDDEN" :rule "apps_image"})))
+      (when (or (some #(= x (get-in % [:active_image k]))
+                      (access/with-principal nil (dataset/search-entity :apps/app nil {k nil :active_image [{:selections {k nil}}]})))
+                (some #(= x (get-in % [:running_image k]))
+                      (access/with-principal nil (dataset/search-entity :apps/state nil {k nil :running_image [{:selections {k nil}}]}))))
+        (throw (ex-info "This image is the App's active image or runs on a client; switch to another one first"
+                        {:code "IMAGE_IN_USE" :rule "apps_image" :image x})))))
+  data)
+
+(defn cap-problem
+  "Why an image's manifest asks more than a client's limits allow, or nil."
+  [manifest c]
+  (or (try (deploy/limits manifest c) nil (catch clojure.lang.ExceptionInfo e (ex-message e)))
+      (when-let [ask (deploy/manifest-value manifest :volumeMB)]
+        (volumes/limit-error (get-in c [:configuration :volume_limit_mb]) [{:size_mb ask}]))))
+
+(defn manifest-of [m]
+  (cond (map? m) m
+        (some? m) (json/<-json (str m))))
+
+(defn assert-image-caps!
+  "Refuse a principal's image whose manifest asks more memory, CPU or volume than a client of its App may use."
+  [analysis]
+  (when-not (dataset/engine-write?)
+    (let [table (table-of :apps/image)
+          app-table (table-of :apps/app)
+          k (id/key)
+          linked (into {} (for [[i a] (link-ends analysis :apps/app->images table)
+                                :let [ax (stored-xid :apps/app (get-in analysis [:entity app-table a]) [:name])]
+                                :when ax]
+                            [i ax]))]
+      (doseq [[tmp row] (get-in analysis [:entity table])
+              :let [x (get row k)
+                    app (or (linked tmp) (when x (app-of-image x)))
+                    manifest (manifest-of (if (contains? row :manifest)
+                                            (:manifest row)
+                                            (when x (:manifest (access/with-principal nil
+                                                                 (dataset/get-entity :apps/image {k x} {:manifest nil}))))))]
+              :when (and app manifest)
+              {cx :xid} (deploy/clients-of app)
+              :let [c (deploy/client cx)
+                    why (cap-problem manifest c)]
+              :when why]
+        (throw (ex-info (str "Client " (:name c) ": " why)
+                        {:code "IMAGE_OVER_CAP" :rule "apps_image" :client cx :app app})))))
+  analysis)
+
+(defmethod enhance/write [Object (id/entity :apps/image :xid)] [_ _ analysis _]
+  (-> analysis assert-image-versions! assert-image-caps!))
+
+(defmethod enhance/delete [Object (id/entity :apps/image :xid)] [_ _ data _]
+  (assert-image-delete! data))
+
+(defn assert-app-delete!
+  "Refuse a principal's delete of an App that still has clients."
+  [data]
+  (when-not (dataset/engine-write?)
+    (let [k (id/key)
+          x (get data k)]
+      (when-not x
+        (throw (ex-info "Delete Apps one at a time, by id" {:code "DELETE_FORBIDDEN" :rule "apps_app"})))
+      (when (seq (:oauth_clients (access/with-principal nil
+                                   (dataset/get-entity :apps/app {k x} {:oauth_clients [{:selections {k nil}}]}))))
+        (throw (ex-info "This App still has clients; move or delete them first"
+                        {:code "APP_IN_USE" :rule "apps_app" :app x})))))
+  data)
+
+(defmethod enhance/delete [Object (id/entity :apps/app :xid)] [_ _ data _]
+  (assert-app-delete! data))
+
+(defn assert-client-app-links!
+  "Refuse a principal's link between a client and an App unless the principal may change both."
+  [analysis]
+  (when-not (dataset/engine-write?)
+    (let [client-table (table-of :iam/app)
+          app-table (table-of :apps/app)]
+      (doseq [[c a] (link-ends analysis :apps/client->app client-table)
+              :let [cx (stored-xid :iam/app (get-in analysis [:entity client-table c]) [:id :name])
+                    ax (stored-xid :apps/app (get-in analysis [:entity app-table a]) [:name])]
+              :when (or (and cx (not (query/row-writable? (id/entity :iam/app) cx)))
+                        (and ax (not (query/row-writable? (id/entity :apps/app) ax))))]
+        (throw (ex-info "A client goes into an App only when you may change both the client and the App"
+                        {:code "ROW_FORBIDDEN" :rule "apps_client_app" :client cx :app ax})))))
+  analysis)
+
+(defn default-owner
+  "Make the principal the Owner of each App it creates with neither Owner nor Owner Group."
+  [analysis]
+  (let [me (daccess/principal-eid)
+        table (table-of :apps/app)
+        owned (set (for [[_ ends] (:reference analysis)
+                         [t tmp attr] ends
+                         :when (and (= t table) (#{:owner :owner_group} attr))]
+                     tmp))]
+    (if (or (dataset/engine-write?) (nil? me) (empty? (get-in analysis [:entity table])))
+      analysis
+      (update-in analysis [:entity table]
+                 (fn [rows]
+                   (reduce-kv (fn [rows tmp row]
+                                (if (or (owned tmp) (contains? row :owner) (contains? row :owner_group)
+                                        (stored-xid :apps/app row [:name]))
+                                  rows
+                                  (assoc-in rows [tmp :owner] me)))
+                              rows rows))))))
+
+(defn listed?
+  "Whether the principal is on the `rel` user list of the `entity` row `xid`."
+  [entity xid rel]
+  (when-let [me (and xid (daccess/principal-eid))]
+    (boolean (some #(= me (:_eid %))
+                   (get (access/with-principal nil (dataset/get-entity entity {:xid xid} {rel [{:selections {:_eid nil}}]})) rel)))))
+
+(defn operator-of? [client-xid] (listed? :iam/app client-xid :operators))
+
+(defn deployer-of? [app-xid] (listed? :apps/app app-xid :deployers))
+
+(defn owner-of?
+  "Whether the principal owns the App: superuser, its Owner, or in its Owner Group."
+  [app-xid]
+  (or (access/superuser?)
+      (let [me (daccess/principal-eid)
+            {:keys [owner owner_group]} (access/with-principal nil
+                                          (dataset/get-entity :apps/app {:xid app-xid}
+                                                              {:owner [{:selections {:_eid nil}}]
+                                                               :owner_group [{:selections {:_eid nil}}]}))]
+        (boolean (or (and me (= me (:_eid owner)))
+                     (contains? (set (daccess/group-eids)) (:_eid owner_group)))))))
+
+(defmethod enhance/write [Object (id/entity :apps/app :xid)] [_ _ analysis _]
+  (-> analysis assert-client-app-links! default-owner))
 
 (def hostname-shape #"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 
-(defn hostname-ends
-  "[client tmp id, hostname tmp id] for each link the write makes between an App and a hostname."
-  [analysis client-table]
-  (for [[{:keys [relation] :as r} pairs] (concat (:relations/one analysis) (:relations/many analysis))
-        :when (= relation (id/relation :apps/app->hostnames))
-        [from to] pairs]
-    (if (= client-table (:from/table r)) [from to] [to from])))
+(defn tenant? [c] (= "relaxed" (some-> (get-in c [:configuration :sandbox_type]) name)))
+
+(defn hostname-problem
+  "Why a hostname row cannot be the client's: a name the engine would refuse, a second name for a tenant, or one that collides with another App's names; nil when it can."
+  [client-xid row-xid n custom]
+  (when-let [apps (try (deploy/apps-domain) (catch Exception _ nil))]
+    (let [engine (deploy/box-host)]
+      (try
+        (let [full (deploy/full-name apps engine {:name n :custom custom})
+              full-of #(try (deploy/full-name apps engine %) (catch Exception _ nil))
+              clients (access/with-principal nil
+                        (dataset/search-entity :iam/app nil {:xid nil :name nil
+                                                             :configuration [{:selections {:sandbox_type nil}}]
+                                                             :hostnames [{:selections {:xid nil :name nil :custom nil}}]}))
+              me (some #(when (= client-xid (:xid %)) %) clients)]
+          (if (and (tenant? me) (some #(and (not= row-xid (:xid %)) (not= n (:name %))) (:hostnames me)))
+            ["HOSTNAME_REFUSED" "A relaxed App (a tenant) answers on one hostname: change the one it has"]
+            (first
+             (for [c clients :when (not= client-xid (:xid c))
+                   h (:hostnames c)
+                   :let [f (full-of h)]
+                   :when f
+                   :let [why (cond
+                               (= f full) (str full " is already the hostname of App " (:name c))
+                               (and (tenant? c) (str/ends-with? full (str "." f))) (str full " is inside the names of tenant " (:name c))
+                               (and (tenant? me) (str/ends-with? f (str "." full))) (str "a tenant at " full " would take " f " of App " (:name c)))]
+                   :when why]
+               ["HOSTNAME_TAKEN" why]))))
+        (catch clojure.lang.ExceptionInfo e
+          ["HOSTNAME_REFUSED" (ex-message e)])))))
 
 (defn assert-hostname-write!
-  "Refuse a principal's hostname that is not one lowercase ASCII name, and giving a hostname to an App the principal may not change."
+  "Refuse a principal's hostname that is not one lowercase ASCII name, and giving a hostname to an App the principal neither changes nor deploys."
   [analysis]
   (when-not (dataset/engine-write?)
-    (let [model (dataset/deployed-model)
-          table (some-> (core/get-entity model (id/entity :apps/hostname)) naming/entity->table-name)
-          client-table (some-> (core/get-entity model (id/entity :iam/app)) naming/entity->table-name)]
+    (let [table (table-of :apps/hostname)
+          client-table (table-of :iam/app)]
       (when table
         (doseq [[_ row] (get-in analysis [:entity table])
                 :let [n (get row :name ::absent)]
@@ -73,11 +282,28 @@
           (when-not (and (string? n) (re-matches hostname-shape n))
             (throw (ex-info (str "A hostname is lowercase letters, digits, dots and dashes, nothing else: " (pr-str n))
                             {:code "HOSTNAME_INVALID" :rule "apps_hostname" :name n}))))
-        (doseq [[client _] (hostname-ends analysis client-table)
+        (doseq [[client _] (link-ends analysis :apps/app->hostnames client-table)
                 :let [xid (get-in analysis [:entity client-table client :xid])]
-                :when (and xid (not (query/row-writable? (id/entity :iam/app) xid)))]
+                :when (and xid (not (query/row-writable? (id/entity :iam/app) xid)) (not (operator-of? xid)))]
           (throw (ex-info "A hostname goes only to an App you may change"
-                          {:code "ROW_FORBIDDEN" :rule "apps_hostname" :client xid}))))))
+                          {:code "ROW_FORBIDDEN" :rule "apps_hostname" :client xid})))
+        (let [k (id/key)
+              linked (into {} (for [[c h] (link-ends analysis :apps/app->hostnames client-table)
+                                    :let [cx (get-in analysis [:entity client-table c :xid])]
+                                    :when cx]
+                                [h cx]))]
+          (doseq [[tmp row] (get-in analysis [:entity table])
+                  :when (or (contains? row :name) (contains? row :custom) (linked tmp))
+                  :let [x (get row k)
+                        stored (when x (access/with-principal nil
+                                         (dataset/get-entity :apps/hostname {k x} {:name nil :custom nil :app [{:selections {:xid nil}}]})))
+                        cx (or (linked tmp) (get-in stored [:app :xid]))
+                        n (if (contains? row :name) (:name row) (:name stored))
+                        custom (if (contains? row :custom) (:custom row) (:custom stored))]
+                  :when (and cx (string? n))
+                  :let [[code why] (hostname-problem cx x n custom)]
+                  :when why]
+            (throw (ex-info why {:code code :rule "apps_hostname" :name n})))))))
   analysis)
 
 (defmethod enhance/write [Object (id/entity :apps/hostname :xid)] [_ _ analysis _]
@@ -148,25 +374,16 @@
                         {:code "SENSITIVE_STAYS" :rule "apps_sensitive" :variable k})))))
   analysis)
 
-(defn variable-ends
-  "[variable tmp id, client tmp id] for each link the write makes between a variable and its App."
-  [analysis variable-table]
-  (for [[{:keys [relation] :as r} pairs] (concat (:relations/one analysis) (:relations/many analysis))
-        :when (= relation (id/relation :apps/app->variables))
-        [from to] pairs]
-    (if (= variable-table (:from/table r)) [from to] [to from])))
-
 (defn assert-variable-names!
   "Refuse a principal's write that leaves an App with two variables of one name."
   [analysis]
   (when-not (dataset/engine-write?)
-    (let [model (dataset/deployed-model)
-          table (some-> (core/get-entity model (id/entity :apps/variable)) naming/entity->table-name)
-          client-table (some-> (core/get-entity model (id/entity :iam/app)) naming/entity->table-name)
+    (let [table (table-of :apps/variable)
+          client-table (table-of :iam/app)
           k (id/key)
           rows (get-in analysis [:entity table])]
       (when (seq rows)
-        (let [linked (into {} (for [[v c] (variable-ends analysis table)
+        (let [linked (into {} (for [[v c] (link-ends analysis :apps/app->variables table)
                                     :let [row (get-in analysis [:entity client-table c])
                                           cx (or (get row k)
                                                  (when-let [cid (:id row)]
@@ -200,21 +417,12 @@
 
 (def volume-engine-columns #{:state :used_mb :last_error :delete_after})
 
-(defn volume-ends
-  "[volume tmp id, client tmp id] for each link the write makes between a volume and its App."
-  [analysis volume-table]
-  (for [[{:keys [relation] :as r} pairs] (concat (:relations/one analysis) (:relations/many analysis))
-        :when (= relation (id/relation :apps/app->volumes))
-        [from to] pairs]
-    (if (= volume-table (:from/table r)) [from to] [to from])))
-
 (defn assert-volume-write!
   "Refuse a principal's volume write that sets what the engine reports, or leaves an App's volumes over its limit, on a system path or two at one path."
   [analysis]
   (when-not (dataset/engine-write?)
-    (let [model (dataset/deployed-model)
-          table (some-> (core/get-entity model (id/entity :apps/volume)) naming/entity->table-name)
-          client-table (some-> (core/get-entity model (id/entity :iam/app)) naming/entity->table-name)
+    (let [table (table-of :apps/volume)
+          client-table (table-of :iam/app)
           rows (get-in analysis [:entity table])]
       (when (seq rows)
         (doseq [[_ row] rows
@@ -222,7 +430,7 @@
                 :when (volume-engine-columns column)]
           (throw (ex-info (str "`" (name column) "` of an App Volume is written by the engine; set Size MB and Mount Path")
                           {:code "ENGINE_OWNED" :rule "apps_volume" :attribute (name column)})))
-        (let [linked (into {} (for [[v c] (volume-ends analysis table)
+        (let [linked (into {} (for [[v c] (link-ends analysis :apps/app->volumes table)
                                     :let [cx (get-in analysis [:entity client-table c :xid])]
                                     :when cx]
                                 [v cx]))

@@ -11,7 +11,7 @@
  *   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
  */
 
-// Synthigy sky: the tooling starfield (seeded stars, nebulas, stardust, black hole) in three parallax layers.
+// Synthigy sky: the tooling starfield (seeded stars, nebulas, stardust) in parallax layers, and the eclipse.
 (function boot() {
   if (!document.body) {
     document.addEventListener('DOMContentLoaded', boot);
@@ -31,8 +31,9 @@
   var DUST = { count: 300, oMin: 0.08, oMax: 0.22, seedOffset: 2 };
   var FINE = { area: 2600, seedOffset: 5 };
   var TWINKLE = { share: 0.1, seedOffset: 11 };
-  var HOLE = { x: 0.809, y: 0.382, vmin: 0.32, min: 200, max: 380, reach: 0.3, gap: 16, card: 440, ring: 0.183 };
-  var DEPTH = { far: 2, mid: 5, near: 10 };
+  var ECL = { x: 0.7986, clear: 160, edge: 90, wide: 1100, drop: 29, small: 0.6, cornerX: 39, cornerY: 63, rim: 46 };
+  var DEPTH = { far: 2, mid: 5, near: 10, ecl: 4 };
+  var TURN = 0.08;
   var EASE = 0.06;
 
   var rgb = (getComputedStyle(document.documentElement).getPropertyValue('--sy-star-rgb') || '').trim() ||
@@ -184,19 +185,48 @@
   var midCanvas = el('canvas', CANVAS, midLayer);
   var twCanvas = el('canvas', 'position:absolute;top:-' + MARGIN + 'px;left:-' + MARGIN + 'px;display:block;', root);
 
-  var holeLayer = el('div', BOX, root);
-  var hole = el('div', 'position:absolute;display:none;', holeLayer);
-  // Every hole gradient is closest-side and reaches transparent inside the box: no clipped edges.
-  el('div', FILL + 'background:radial-gradient(circle closest-side, transparent 33%, ' + rgba(0.1) + ' 36.6%, ' +
-    rgba(0.045) + ' 44%, ' + rgba(0.018) + ' 58%, ' + rgba(0.006) + ' 76%, transparent 100%);', hole);
-  var BEAM = 'conic-gradient(from 0deg, rgba(0,0,0,.22), #000 70deg, #000 115deg, rgba(0,0,0,.22) 205deg, ' +
-    'rgba(0,0,0,.1) 290deg, rgba(0,0,0,.22))';
-  var arc = el('div', FILL + '-webkit-mask-image:' + BEAM + ';mask-image:' + BEAM + ';', hole);
-  var RING = 'radial-gradient(circle closest-side, transparent 35%, ' + rgba(0.8) + ' 36.2%, ' + rgba(0.22) +
-    ' 37.5%, transparent 40%)';
-  el('div', FILL + 'background:' + RING + ';filter:blur(3px);opacity:.75;', arc);
-  el('div', FILL + 'background:' + RING + ';', arc);
-  el('div', FILL + 'background:radial-gradient(circle closest-side, #000 34.6%, transparent 35.8%);', hole);
+  // Eclipse: drawn around its centre (0,0) and placed by layout(); the lit side faces the light angle.
+  var BASE = 135;
+  var TRAILS = ['M-1350 -130q638.6 443 1350 130', 'M-1310 270q730.6 231.8 1310-270',
+                'M-890 730q649.4-115.8 890-730', 'M-250 790q346.2-325 250-790', 'M490 510q-102.2-392.2-490-510'];
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var flareOn = document.body.hasAttribute('data-sy-flare');
+
+  var eclLayer = el('div', FILL, root);
+  var ecl = el('div', 'position:absolute;left:0;top:0;width:0;height:0;display:none;', eclLayer);
+
+  var trails = document.createElementNS(SVGNS, 'svg');
+  trails.id = 'sy-trails';
+  trails.setAttribute('width', '1');
+  trails.setAttribute('height', '1');
+  trails.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;';
+  trails.innerHTML = '<defs><radialGradient id="sy-trail-g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="864">' +
+    '<stop offset="0" stop-color="#fff" stop-opacity=".19"/><stop offset=".22" stop-color="#fff" stop-opacity=".03"/>' +
+    '<stop offset=".5" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>' +
+    TRAILS.map(function (d) {
+      return '<path d="' + d + '" fill="none" stroke="url(#sy-trail-g)" stroke-width="1"/>';
+    }).join('');
+  ecl.appendChild(trails);
+
+  function disc(d, css, parent) {
+    return el('div', 'position:absolute;left:' + (-d / 2) + 'px;top:' + (-d / 2) + 'px;width:' + d + 'px;height:' + d +
+      'px;border-radius:50%;' + css, parent);
+  }
+
+  disc(520, 'background:radial-gradient(circle closest-side, rgba(255,255,255,.08) 18%, rgba(255,255,255,.02) 50%, ' +
+    'transparent 100%);', ecl);
+  var flare = el('div', 'position:absolute;left:0;top:0;width:0;height:0;display:' + (flareOn ? 'block' : 'none') + ';', ecl);
+  disc(140, 'background:radial-gradient(circle closest-side, rgba(255,255,255,.4), transparent);', flare);
+  var turn = el('div', 'position:absolute;left:0;top:0;width:0;height:0;', ecl);
+  disc(94, 'background:#fff;box-shadow:-5px 5px 18px rgba(255,255,255,.82),-10px 10px 60px rgba(255,255,255,.25);', turn);
+  disc(94, 'background:linear-gradient(45deg,#fff,rgba(255,255,255,.4) 55%,rgba(255,255,255,.1));', turn);
+  var shade = disc(92, 'background:#000;', turn);
+  shade.style.transform = 'translate(2px,-1.6px)';
+  el('div', 'position:absolute;left:-120px;top:-0.75px;width:240px;height:1.5px;' +
+    'background:linear-gradient(90deg,transparent,rgba(255,255,255,.9),transparent);', flare);
+  el('div', 'position:absolute;left:-0.75px;top:-50px;width:1.5px;height:100px;' +
+    'background:linear-gradient(180deg,transparent,rgba(255,255,255,.8),transparent);', flare);
+  disc(10, 'background:#fff;box-shadow:0 0 14px #fff,0 0 40px rgba(255,255,255,.67);', flare);
 
   document.body.insertBefore(root, document.body.firstChild);
 
@@ -216,7 +246,8 @@
 
   // --------------------------------------------------------------- layout
 
-  var vw, vh, W, H, dpr, lens, hx, hy, re;
+  var vw, vh, W, H, dpr;
+  var ex = 0, ey = 0, home = BASE, angle = BASE, aim = BASE, pointing = false, px0 = 0, py0 = 0;
   var midCtx, farCtx, twCtx;
 
   // Sub-2.5px stars snap to whole device pixels with alpha scaled by area: crisp points, same energy.
@@ -240,27 +271,12 @@
     ctx.drawImage(glow, x * dpr - R + ox, y * dpr - R + oy, R * 2, R * 2);
   }
 
-  // Lens: r' = r + Re^2/r, minimum 2Re at the photon ring; stars crowding the ring are brightened.
   function place(list) {
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
-      var x = s.x * W;
-      var y = s.y * H;
-      var b = 1;
-      if (lens) {
-        var dx = x - hx;
-        var dy = y - hy;
-        var r = Math.sqrt(dx * dx + dy * dy);
-        if (r < 0.5) { dx = 0.5; dy = 0; r = 0.5; }
-        var r2 = r + re * re / r;
-        var q = (r2 - 2 * re) / (0.35 * re);
-        x = hx + dx * r2 / r;
-        y = hy + dy * r2 / r;
-        b = 1 + 0.8 * Math.exp(-q * q);
-      }
-      s.px = x;
-      s.py = y;
-      s.b = b;
+      s.px = s.x * W;
+      s.py = s.y * H;
+      s.b = 1;
     }
   }
 
@@ -290,22 +306,7 @@
     W = vw + 2 * MARGIN;
     H = vh + 2 * MARGIN;
 
-    var card = document.querySelector('.sy-card');
-    var edge = card ? card.getBoundingClientRect().right : (vw + HOLE.card) / 2;
-    var s = Math.min(Math.max(HOLE.min, Math.min(HOLE.max, HOLE.vmin * Math.min(vw, vh))),
-                     (HOLE.x * vw - edge - HOLE.gap) / HOLE.reach);
-    lens = s >= HOLE.min;
-    if (lens) {
-      hx = MARGIN + HOLE.x * vw;
-      hy = MARGIN + HOLE.y * vh;
-      re = HOLE.ring * s / 2;
-      hole.style.left = (hx - s / 2) + 'px';
-      hole.style.top = (hy - s / 2) + 'px';
-      hole.style.width = hole.style.height = s + 'px';
-      hole.style.display = 'block';
-    } else {
-      hole.style.display = 'none';
-    }
+    placeEclipse();
 
     fine = fineStars(Math.round(W * H / FINE.area));
     place(dust);
@@ -328,6 +329,47 @@
     start();
   }
 
+  // Full size beside the card on wide screens; small in the top-right corner otherwise, clear of the card.
+  function placeEclipse() {
+    var card = document.querySelector('.sy-card');
+    var r = card ? card.getBoundingClientRect() : null;
+    var top = r ? r.top + (window.scrollY || 0) : 220;
+    var right = r ? r.right : (vw + 400) / 2;
+    var scale = 1;
+    ex = Math.max(ECL.x * vw, right + ECL.clear);
+    ey = top + ECL.drop;
+    if (vw < ECL.wide || ex > vw - ECL.edge) {
+      scale = ECL.small;
+      ex = vw - ECL.cornerX;
+      ey = ECL.cornerY;
+    }
+    ecl.style.left = ex + 'px';
+    ecl.style.top = ey + 'px';
+    ecl.style.transform = scale === 1 ? '' : 'scale(' + scale + ')';
+    ecl.style.display = 'block';
+    var cx = r ? (r.left + r.right) / 2 : vw / 2;
+    var cy = r ? Math.min((r.top + r.bottom) / 2, vh * 0.6) : vh / 2;
+    home = Math.atan2(cy - ey, cx - ex) * 180 / Math.PI;
+    if (!pointing) aim = home;
+    if (!animating) angle = aim;
+    light();
+  }
+
+  // The lit edge, corona and (on success) the flare bead face the light angle.
+  function light() {
+    turn.style.transform = 'rotate(' + (angle - BASE).toFixed(2) + 'deg)';
+    if (flareOn) {
+      var a = angle * Math.PI / 180;
+      flare.style.left = (ECL.rim * Math.cos(a)).toFixed(2) + 'px';
+      flare.style.top = (ECL.rim * Math.sin(a)).toFixed(2) + 'px';
+    }
+  }
+
+  function aimAt(x, y) {
+    var d = Math.atan2(y - ey, x - ex) * 180 / Math.PI;
+    aim = angle + ((d - angle + 540) % 360) - 180;
+  }
+
   // -------------------------------------------------------------- motion
 
   var animating = false;
@@ -337,8 +379,7 @@
   var lastTwinkle = -1e9;
   var tx = 0, ty = 0, px = 0, py = 0;
   var settled = true;
-  var shift = { far: [0, 0], mid: [0, 0], near: [0, 0] };
-  var spin = null;
+  var shift = { far: [0, 0], mid: [0, 0], near: [0, 0], ecl: [0, 0] };
 
   function translate(s) { return 'translate3d(' + s[0] + 'px,' + s[1] + 'px,0)'; }
 
@@ -357,7 +398,7 @@
     var m = parallax ? translate(shift.mid) : '';
     farLayer.style.transform = parallax ? translate(shift.far) : '';
     midLayer.style.transform = m;
-    holeLayer.style.transform = m;
+    eclLayer.style.transform = parallax ? translate(shift.ecl) : '';
   }
 
   function drawTwinkle(now, still) {
@@ -381,6 +422,10 @@
     var dt = last ? Math.max(0, Math.min(100, now - last)) : 16.7;
     last = now;
     var moved = false;
+    if (Math.abs(aim - angle) > 0.05) {
+      angle += (aim - angle) * (1 - Math.pow(1 - TURN, dt / 16.7));
+      light();
+    }
     if (parallax && (px !== tx || py !== ty)) {
       var k = 1 - Math.pow(1 - EASE, dt / 16.7);
       px += (tx - px) * k;
@@ -405,18 +450,6 @@
     }
   }
 
-  function spinArc(on) {
-    if (on) {
-      if (spin) spin.play();
-      else if (arc.animate) {
-        spin = arc.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-                           { duration: 120000, iterations: Infinity });
-      }
-    } else if (spin) {
-      spin.pause();
-    }
-  }
-
   var reduceMq = media('(prefers-reduced-motion: reduce)');
   var fineMq = media('(pointer: fine)');
 
@@ -428,8 +461,8 @@
       settled = true;
     }
     var hint = parallax ? 'transform' : 'auto';
-    farLayer.style.willChange = midLayer.style.willChange = holeLayer.style.willChange = hint;
-    spinArc(animating);
+    farLayer.style.willChange = midLayer.style.willChange = eclLayer.style.willChange = hint;
+    if (!parallax) { pointing = false; aim = home; }
   }
 
   function onMode() {
@@ -453,10 +486,12 @@
     if (!parallax || e.pointerType === 'touch') return;
     tx = Math.max(-1, Math.min(1, e.clientX / vw * 2 - 1));
     ty = Math.max(-1, Math.min(1, e.clientY / vh * 2 - 1));
+    pointing = true;
+    aimAt(e.clientX, e.clientY);
   }, { passive: true });
 
   document.addEventListener('mouseout', function (e) {
-    if (!e.relatedTarget) { tx = 0; ty = 0; }
+    if (!e.relatedTarget) { tx = 0; ty = 0; pointing = false; aim = home; }
   });
 
   document.addEventListener('visibilitychange', start);

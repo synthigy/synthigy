@@ -12,8 +12,6 @@
 (ns synthigy.audit.memory
   "Bounded in-memory audit provider: the newest rows per track, for embedded use, demos and tests."
   (:require
-   [clojure.string :as str]
-   [environ.core :refer [env]]
    [synthigy.audit.policy :as policy]
    [synthigy.audit.protocol :as audit]
    [synthigy.dataset :as dataset]
@@ -24,10 +22,6 @@
    [java.time Instant]))
 
 (def default-size 10000)
-
-(defn env-size []
-  (or (try (some-> (env :synthigy-audit-ring-size) str/trim Long/parseLong) (catch Throwable _ nil))
-      default-size))
 
 (defn ->instant ^Instant [x]
   (when (some? x) (timestamp/->instant x)))
@@ -133,7 +127,7 @@
 (defn create-provider
   ([] (create-provider nil))
   ([{:keys [size]}]
-   (->MemoryAudit (atom {:entity [] :relation []}) (long (or size (env-size))))))
+   (->MemoryAudit (atom {:entity [] :relation []}) (long (or size default-size)))))
 
 (def model-watch-key ::audit-policy-watch)
 
@@ -142,7 +136,7 @@
   (policy/recompile-policy! (dataset/deployed-model))
   (dataset/add-model-watch! model-watch-key (fn [_ _ _ new-model] (policy/recompile-policy! new-model)))
   (log/info {:id ::started
-             :data {:action :started :subject :audit-provider :backend :memory :size (env-size)}}
+             :data {:action :started :subject :audit-provider :backend :memory :size default-size}}
             "In-memory audit provider started"))
 
 (defn stop []

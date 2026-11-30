@@ -125,13 +125,11 @@
   [{:keys [title tone glyph heading body foot]}]
   (str
    (assets/document
-    {:title (str title " · Console") :css "status.css" :chip "Console"}
-    [:div.sy-card
-     [:div.sy-card-head
-      [:div.sy-tile {:class tone} (assets/icon glyph)]
-      [:div [:h1.sy-card-title heading]]]
-     [:div.sy-card-body [:div.sy-prose [:p body]]]
-     [:div.sy-card-foot foot]])))
+    {:title (str title " · Console") :css "status.css" :caption "Console on"}
+    [:div {:class (str "sy-card " tone)}
+     (assets/head {:eyebrow title :title heading :lead body
+                   :tile-glyph glyph :tile-tone (keyword (str/replace (str tone) "tone-" ""))})
+     (assets/foot foot)])))
 
 (defn error-page
   "Shell for an unhandled failure — says what happened, offers a way out."

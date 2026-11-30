@@ -53,7 +53,7 @@ portal, which needs no sign-in: `synthigy portal`, then **Superusers**
 with **Dry-run** under Administration → Connectors, and disable it to fall back
 to the local database ([IAM_CONNECTORS.md](IAM_CONNECTORS.md)).
 
-**`redirect_uri` mismatch.** The URI your app sends is not registered on the
+**`redirect_uri` mismatch** (`redirect_mismatch`). The URI your app sends is not registered on the
 client, character for character. Loopback URIs may differ in port; everything
 else must match ([SIGN_IN.md](SIGN_IN.md)).
 

@@ -18,57 +18,41 @@
 .sy-otp {
   display: flex;
   align-items: center;
+  gap: 8px;
   width: 100%;
 }
 
 .sy-otp-group {
   display: flex;
   flex: 1 1 0;
+  gap: 5px;
   min-width: 0;
 }
 
 .sy-otp-sep {
-  display: flex;
-  justify-content: center;
-  flex: 0 0 22px;
-}
-
-.sy-otp-sep::before {
-  content: '';
-  width: 8px;
+  flex: 0 0 8px;
   height: 2px;
   border-radius: 1px;
-  background: var(--sy-text-mm);
+  background: #5b6068;
 }
 
-/* Joined slots: each box overlaps its neighbour's border, the hovered / focused one is lifted */
+/* Eight fixed slots from first paint; typing, paste, error and read-only only change colour */
 .code-box {
-  position: relative;
   flex: 1 1 0;
   width: 0;
   min-width: 0;
-  height: 46px;
-  margin-left: -1px;
+  height: 52px;
   padding: 0;
-  font: 600 20px/1 var(--sy-mono);
+  font: 500 22px/1 var(--sy-mono);
   text-align: center;
   text-transform: uppercase;
-  color: var(--sy-text-p);
+  color: #e6e6e6;
   caret-color: var(--sy-text-pp);
-  background: var(--sy-field);
-  border: 1px solid var(--sy-border);
-  border-radius: 0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
   outline: none;
   transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
-}
-
-.code-box:first-child {
-  margin-left: 0;
-  border-radius: var(--sy-radius) 0 0 var(--sy-radius);
-}
-
-.code-box:last-child {
-  border-radius: 0 var(--sy-radius) var(--sy-radius) 0;
 }
 
 .code-box::selection {
@@ -76,52 +60,30 @@
 }
 
 .code-box:hover {
-  z-index: 1;
-  border-color: var(--sy-border-strong);
-  background: var(--sy-field-hover);
-}
-
-.code-box[aria-invalid='true'] {
-  z-index: 1;
-  border-color: color-mix(in srgb, var(--sy-error) 50%, var(--sy-border));
+  border-color: rgba(255, 255, 255, 0.2);
 }
 
 .code-box:focus {
-  z-index: 2;
-  border-color: var(--sy-focus);
-  background: var(--sy-field-focus);
-  box-shadow: 0 0 0 3px var(--sy-focus-ring);
+  border-color: var(--sy-focus-line);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: var(--sy-focus-glow);
+}
+
+.code-box[aria-invalid='true'] {
+  border-color: var(--sy-error-line);
 }
 
 .code-box[aria-invalid='true']:focus {
-  border-color: color-mix(in srgb, var(--sy-error) 70%, var(--sy-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sy-error) 14%, transparent);
+  border-color: color-mix(in srgb, var(--sy-error) 70%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--sy-error) 12%, transparent);
 }
 
 /* Confirm step: the code is settled, a plate to read, not a field to edit */
 .code-box[readonly] {
   pointer-events: none;
   color: var(--sy-text-pp);
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--sy-border);
 }
 
-.code-box[readonly] + .code-box[readonly] {
-  border-left-color: var(--sy-border-subtle);
-}
-
-@media (max-width: 400px) {
-  .code-box {
-    height: 44px;
-    font-size: 18px;
-  }
-
-  .sy-otp-sep {
-    flex-basis: 16px;
-  }
-}
-
-/* Centred card: the field label follows the column */
-.sy-card--center .sy-label-row {
-  justify-content: center;
+.sy-card > .sy-btn--primary {
+  margin-top: -6px;
 }

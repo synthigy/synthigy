@@ -13,7 +13,6 @@
   "DB-backed log routing configuration, hot-reloaded from a single-row table."
   (:require
     [clojure.string :as str]
-    [environ.core :refer [env]]
     [jsonista.core :as json]
     [patcho.lifecycle :as lifecycle]
     [synthigy.db.sql :refer [execute! execute-one!]]
@@ -168,11 +167,6 @@
 
 (def ^:private default-poll-ms 10000)
 
-(defn env-poll-ms []
-  (or (when-let [s (env :synthigy-log-poll-interval-ms)]
-        (try (Long/parseLong (str/trim s)) (catch Throwable _ nil)))
-      default-poll-ms))
-
 (defonce ^:private poll-thread (atom nil))
 
 (defn poll-loop [interval-ms]
@@ -214,7 +208,7 @@
 
 (defn start-polling!
   "Start the background polling thread, replacing any existing one."
-  ([] (start-polling! (env-poll-ms)))
+  ([] (start-polling! default-poll-ms))
   ([interval-ms]
    (when-let [t @poll-thread]
      (.interrupt t)

@@ -11,8 +11,8 @@
  *   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
  */
 
-// Behaviour shared by every OAuth page: host in the status line, busy submit,
-// password reveal, Caps Lock tag, and messages written into the voice row.
+// Behaviour shared by every OAuth page: busy submit, password reveal, Caps Lock tag,
+// "Stay signed in", and messages written into the voice slot.
 (function () {
   var ICONS = {
     error: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
@@ -52,17 +52,19 @@
     voice.appendChild(box);
   }
 
-  function busy(form, on) {
-    var btn = form.querySelector('button[type="submit"]:not([formnovalidate])');
-    if (!btn) return;
-    btn.classList.toggle('is-busy', on);
-    if (on) btn.setAttribute('aria-busy', 'true');
-    else btn.removeAttribute('aria-busy');
+  // The pressed button spins in place; its siblings dim; the sky's trails brighten.
+  function busy(form, on, btn) {
+    btn = btn || form.querySelector('button[type="submit"]:not([formnovalidate])');
+    form.classList.toggle('is-pending', on);
+    document.documentElement.classList.toggle('sy-busy', on);
+    Array.prototype.forEach.call(form.querySelectorAll('.is-busy'), function (b) {
+      b.classList.remove('is-busy');
+      b.removeAttribute('aria-busy');
+    });
+    if (!btn || !on) return;
+    btn.classList.add('is-busy');
+    btn.setAttribute('aria-busy', 'true');
   }
-
-  Array.prototype.forEach.call(document.querySelectorAll('[data-sy-host]'), function (el) {
-    el.textContent = location.host;
-  });
 
   // On document, so page validators bound to the form run first and can veto.
   document.addEventListener('submit', function (e) {
@@ -70,7 +72,7 @@
     if (!form.hasAttribute || !form.hasAttribute('data-sy-busy') || e.defaultPrevented) return;
     if (form.dataset.syPending) { e.preventDefault(); return; }
     form.dataset.syPending = '1';
-    busy(form, true);
+    busy(form, true, e.submitter);
   });
 
   // Back/forward cache restores the page mid-submit; give the form back.
@@ -79,6 +81,13 @@
     Array.prototype.forEach.call(document.querySelectorAll('form[data-sy-busy]'), function (form) {
       delete form.dataset.syPending;
       busy(form, false);
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-sy-stay]'), function (btn) {
+    btn.addEventListener('click', function () {
+      if (history.length > 1) history.back();
+      else window.close();
     });
   });
 

@@ -1,10 +1,183 @@
-# Running Synthigy behind a reverse proxy
+# TLS, proxies and load balancers
 
-The engine serves plain HTTP on one port (`SYNTHIGY_SERVER_PORT`, default 7887), so
-an internet-facing instance sits behind nginx, Caddy, Traefik or a load balancer.
-Copy-paste configs are at the bottom.
+An internet-facing instance needs TLS in front of it. There are two ways to get it:
 
-## Engine settings
+| Setup | When |
+|---|---|
+| **The portal is the proxy** ([below](#the-portal-as-the-proxy)) | One Linux server running the engine and its Apps. The portal terminates TLS, gets certificates from Let's Encrypt (or uses yours), and routes App hostnames. Nothing else to install. |
+| **Your own reverse proxy** ([nginx, Caddy, Traefik](#your-own-reverse-proxy)) | You already run one, or the instance sits behind a load balancer that terminates TLS. |
+
+## The portal as the proxy
+
+The portal (the `synthigy` process that supervises the engine) can own the
+public port itself. The engine and every App then listen on loopback only, and
+the portal passes each request on by its `Host`:
+
+- a hostname an App owns (`<app>.<apps domain>`) goes to that App;
+- **everything else goes to the engine**, so the engine's own name, an IP
+  address or `localhost:7887` keep working.
+
+`SYNTHIGY_PROXY_MODE` picks the mode:
+
+| Mode | The public port |
+|---|---|
+| `off` | The engine binds `SYNTHIGY_SERVER_PORT` itself. No Apps routing. |
+| `http` | The portal answers plain HTTP and routes. `synthigy env init` writes this into every new `.env`. Use it on a dev box (`<app>.localhost`), or behind a load balancer that terminates TLS. |
+| `tls` | The same on TLS, with certificates from files or ACME. What a server install sets. |
+
+### A server in one command
+
+On a Linux server with systemd, as root, once:
+
+```bash
+# certificates from Let's Encrypt
+sudo synthigy service install --domain box.example.com --email ops@example.com
+
+# or your own certificate (a company CA, a bought wildcard)
+sudo synthigy service install --domain box.example.com --cert fullchain.pem --key key.pem
+```
+
+It installs Podman when missing, creates the system user `synthigy`, moves
+your existing instance into `/var/lib/synthigy/.synthigy` (`--fresh` starts
+empty), and writes the server settings into its `.env`: the root URL
+`https://box.example.com`, `SYNTHIGY_PROXY_MODE=tls` and port 443. systemd
+opens ports 443 and 80 and hands them to the service, so the service itself
+runs without privileges, and the ports stay open while it restarts. A rerun is
+safe, and is how you change any of these options later. A `bare` profile
+(no sign-in) becomes `full`: the TLS front refuses to serve a bare engine.
+
+Before you run it:
+
+- **DNS:** an `A`/`AAAA` record for the engine's name, and a wildcard record
+  for App names (`*.box.example.com`, or `*.<apps domain>` with
+  `--apps-domain`). The install prints the records it finds.
+- **Firewall:** 443 and 80 open to the internet. The install warns when ufw or
+  firewalld is active. Port 80 is needed for redirects and for the HTTP-01
+  challenge.
+- **Nothing else on 443 or 80.** The install refuses and names the program
+  that holds them.
+
+`--apps-domain example.com` with `--domain engine.example.com` puts Apps
+beside the engine (`shop.example.com`) instead of under it
+(`shop.engine.example.com`). One `*.example.com` certificate then covers the
+engine and every App.
+
+Afterwards, `synthigy portal` prints the tunnel to the portal page, which the
+server serves only on a socket: `ssh -L 7888:/run/synthigy/portal.sock <host>`
+from an account in group `synthigy`. `systemctl status synthigy` and
+`journalctl -u synthigy` show the service.
+
+### Certificates
+
+**From ACME** (no `--cert`): one certificate per name, issued before the first
+visitor arrives. The engine's name is issued when the portal starts, and an
+App's names when the App is deployed. Every name is renewed 30 days before it
+expires.
+
+- **Challenges:** TLS-ALPN on 443, or HTTP-01 on 80. One of them must reach
+  the server from the internet.
+- **Only routed names are issued.** The engine's name and the hostnames of
+  deployed Apps. A stranger's SNI never reaches the CA.
+- **Failures back off**, from 1 minute to 1 hour per name, so a broken DNS
+  record does not use up Let's Encrypt's limit (5 failed validations per name
+  per hour). The portal page's **Certificates** panel shows each name: `ok`,
+  `pending` or `failed`, with the CA's error. A certificate that has less than
+  20 days left and has not been renewed shows as `failed`.
+- **Testing:** `--acme-url https://acme-staging-v02.api.letsencrypt.org/directory`
+  issues from Let's Encrypt's staging CA. A company ACME server works the
+  same way; when its TLS uses an internal CA, set `SYNTHIGY_CA_BUNDLE`.
+- **Stored** in `<instance>/certs/acme/<CA host>/`. A restart serves what is
+  stored. Back this folder up with the instance.
+- Wildcards (DNS-01) are not supported yet.
+
+**From files** (`--cert`/`--key`, or `SYNTHIGY_PROXY_CERT`/`SYNTHIGY_PROXY_KEY`):
+the chain must cover the engine's name and `*.<apps domain>`. A wildcard covers
+one label, so App names stay one level deep. A mismatched pair, or an expired
+one, stops the start with the reason. Renewed files are picked up within
+seconds, with no restart; a half-written file is ignored and the old pair keeps
+serving. Files win over ACME when both are set.
+
+You can switch between ACME and files in the Certificates panel while the
+portal serves.
+
+### What the portal does to every request
+
+- **Rewrites the forwarding headers.** `X-Forwarded-For`, `X-Real-Ip`,
+  `X-Forwarded-Host`, `X-Forwarded-Proto` and `Forwarded` are always set by the
+  portal. A visitor's own copies are dropped, unless the request comes from a
+  trusted edge listed in `SYNTHIGY_PROXY_TRUST`. The engine behind it is
+  configured to trust only the portal.
+- **Streams** without buffering: server-sent events, long downloads and App
+  WebSockets pass through.
+- **Redirects** plain HTTP on port 80 to `https://` (308, path and query
+  kept). Only a request from the machine itself naming `localhost` is served
+  over plain HTTP, so local tools work without a certificate.
+  `SYNTHIGY_PROXY_HTTP_PORT` moves port 80, and `off` closes it.
+- **Limits:** App request bodies up to 64 MB (the engine keeps its own
+  limits). Idle connections close after 2 minutes. A request body gets 10
+  minutes.
+- **Checks who holds a backend port** before connecting (Linux), so another
+  local account cannot take over the engine's or an App's loopback port while
+  it restarts. A target that does not answer is a 502.
+
+### Behind a load balancer
+
+When a load balancer terminates TLS (an AWS ALB, a cloud LB, a company
+gateway), let it, and run the portal in `http` mode behind it:
+
+```bash
+SYNTHIGY_PROXY_MODE=http
+SYNTHIGY_SERVER_PORT=8080                        # the port the load balancer targets
+SYNTHIGY_PROXY_TRUST=10.0.1.0/24,10.0.2.0/24     # the load balancer's subnets
+SYNTHIGY_IAM_ROOT_URL=https://box.example.com    # required: the portal only sees http
+```
+
+The portal keeps the load balancer's `X-Forwarded-*` chain and takes the client
+as the right-most address that is not a trusted edge. Point the health check at
+`GET /health`. Forward App hostnames to the same target; the portal routes them.
+
+### Without the server install
+
+The same front works on any machine, set by hand in the instance's `.env`.
+These are what the install writes:
+
+```bash
+SYNTHIGY_PROXY_MODE=tls
+SYNTHIGY_SERVER_PORT=443
+SYNTHIGY_IAM_ROOT_URL=https://box.example.com
+SYNTHIGY_PROXY_ACME_EMAIL=ops@example.com        # ACME, or:
+# SYNTHIGY_PROXY_CERT=/path/fullchain.pem
+# SYNTHIGY_PROXY_KEY=/path/key.pem
+SYNTHIGY_APPS_DOMAIN=example.com                 # optional
+```
+
+Ports below 1024 need privileges. Without systemd handing the ports over,
+either allow unprivileged binds once per host
+(`net.ipv4.ip_unprivileged_port_start=80` in `/etc/sysctl.d/`), or use high
+ports and forward to them. The full list of proxy settings is in
+[ENV.md](ENV.md) under *Proxy and apps*.
+
+**Check it:** the portal page's Diagnostics shows the mode, the public port and
+the engine's loopback port; `curl -I https://box.example.com/health` answers
+200.
+
+---
+
+## Your own reverse proxy
+
+With your own proxy in front, pick how it reaches the instance:
+
+- **`SYNTHIGY_PROXY_MODE=http`** (the default for new instances): your proxy
+  forwards to the portal on `SYNTHIGY_SERVER_PORT`, and the portal still routes
+  App hostnames. List your proxy in `SYNTHIGY_PROXY_TRUST` (e.g.
+  `127.0.0.1/32` for a proxy on the same machine). The portal sets the engine's
+  own trust to loopback, so `SYNTHIGY_SERVER_TRUST_PROXY` below is not needed.
+- **`SYNTHIGY_PROXY_MODE=off`**: the engine binds the port itself and the
+  settings below apply as written. Apps are not routed.
+
+Everything else in this section applies to both.
+
+### Engine settings
 
 ```bash
 # reachable only through the proxy
@@ -29,11 +202,12 @@ SYNTHIGY_SERVER_TRUST_PROXY=127.0.0.1/32,::1/128
   container network, list the proxy's subnet.
 - An `X-Request-Id` from a trusted proxy becomes the request id.
 
-## What the proxy must do
+### What the proxy must do
 
 - **Stream without buffering** on `/data/events` and `/console/live/*` (server-sent
   events, keepalive every 15–20s): buffering and compression off, read timeout well
-  above that. A buffering proxy looks like a frozen console. There are no WebSockets.
+  above that. A buffering proxy looks like a frozen console. The engine uses no
+  WebSockets; an App may, so pass `Upgrade` through for App hostnames.
 - **Give the instance its own hostname** and pass paths through unrewritten — no
   subpath mounting, no `StripPrefix`.
 - **Don't add CORS headers**; Synthigy sends its own ([CORS.md](CORS.md)).
@@ -45,10 +219,11 @@ SYNTHIGY_SERVER_TRUST_PROXY=127.0.0.1/32,::1/128
   local dev install, and it issues the session cookie without `Secure`. Forwarding
   `X-Forwarded-Proto` and `X-Forwarded-Host` helps only when the proxy is listed in
   `SYNTHIGY_SERVER_TRUST_PROXY`; otherwise the engine drops those headers.
-- **Never proxy the portal** (port 7888, or any free port for a project's
-  `.synthigy/`, which `synthigy portal` prints): it trusts anything from
-  127.0.0.1, so a local proxy would publish it. Reach it with
-  `ssh -L 7888:127.0.0.1:7888 <host>`, with that port in place of 7888.
+- **Never proxy the portal page** (port 7888, any free port for a project's
+  `.synthigy/`, or the socket of a server install; `synthigy portal` prints
+  which): it trusts anything from 127.0.0.1, so a local proxy would publish it.
+  Reach it with `ssh -L 7888:127.0.0.1:7888 <host>`, with that port in place of
+  7888.
 - **Firewall 7887** so nothing bypasses the proxy.
 
 ---

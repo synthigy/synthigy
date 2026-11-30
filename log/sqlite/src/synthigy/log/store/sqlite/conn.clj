@@ -42,9 +42,9 @@
   "Log store config from SQLITE_LOGS_* env on top of `defaults`."
   []
   {:logs-path          (:logs-path defaults)
-   :buffer-size        (parse-long-or (env :sqlite-logs-buffer-size) (:buffer-size defaults))
-   :batch-rows         (parse-long-or (env :sqlite-logs-batch-rows) (:batch-rows defaults))
-   :batch-ms           (parse-long-or (env :sqlite-logs-batch-ms) (:batch-ms defaults))
+   :buffer-size        (:buffer-size defaults)
+   :batch-rows         (:batch-rows defaults)
+   :batch-ms           (:batch-ms defaults)
    :log-max-mb         (parse-long-or (env :sqlite-logs-max-mb) (:log-max-mb defaults))
    :log-retention-days (parse-long-or (env :sqlite-logs-retention-days) (:log-retention-days defaults))
    :retry-attempts     (:retry-attempts defaults)

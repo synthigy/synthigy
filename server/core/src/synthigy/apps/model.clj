@@ -17,8 +17,44 @@
 (defdata :apps/dataset
   :euuid #uuid "fb086c79-d2b0-424d-a587-7fdd243a8edc" :xid "XzvLSwLGikdoqNU1qeKQ11")
 
-(defentity :apps/package
+(defentity :apps/image
   :euuid #uuid "d04372fd-20a8-4ba7-91c0-ff69a5a71569" :xid "SibsLcBKQStgE3nnix9Kfv")
+
+(defentity :apps/app
+  :euuid #uuid "a55d132d-25ee-4bf3-b011-429e1a43fdae" :xid "MRMCqeANX8Bs3izzH6ywKs")
+
+(defentity :apps/state
+  :euuid #uuid "422f8644-1918-487c-b528-cb5618ccaa94" :xid "9B2aznxH7HJ9HsoKFMV9Go")
+
+(defrelation :apps/client->app
+  :euuid #uuid "a8a9dd7a-fa63-45e2-88fc-f06f0eef78e1" :xid "Mpz1ggeLvdBkxkveAWvoJQ")
+
+(defrelation :apps/client->state
+  :euuid #uuid "6e5e06ff-caf9-4daa-949c-e1af04fe7588" :xid "EdTh6DmqGeAcE73hJ5zEgP")
+
+(defrelation :apps/app->images
+  :euuid #uuid "31a186c1-cff3-4d1d-8eee-a4e6e9981fda" :xid "78Tkm8Wnb9KGGuzJFXis5b")
+
+(defrelation :apps/app->active-image
+  :euuid #uuid "4d241e85-4288-4a3f-a9e6-d6e9f56b534c" :xid "AXVVUc9aeys9iCK52p1VyV")
+
+(defrelation :apps/state->running-image
+  :euuid #uuid "c7499b44-062f-4f44-80b3-a865d91bcfbb" :xid "RcKFUfPiJa7pfaMB4Sd9cW")
+
+(defdata :apps.app/name
+  :euuid #uuid "c6cf390d-4429-414d-a590-e1dc5fddb23d" :xid "RYtfRfMubXeustmkiePb2U")
+
+(defdata :apps.image/version
+  :euuid #uuid "a48a99f9-7e69-4dce-a199-8542356dfc4f" :xid "MKTgH5CftG54yWgnnvS7BU")
+
+(defdata :apps.state/status
+  :euuid #uuid "747074dc-2f1c-4eb6-a80b-55e07ddfb7e1" :xid "FNx177n8sYd8ptnVdZRyrg")
+
+(defdata :apps.state/last-error
+  :euuid #uuid "18c3591c-e204-4482-b55a-592d56614332" :xid "44McL13NX39GKWA2BiAEsK")
+
+(defdata :apps.state/written-on
+  :euuid #uuid "19b98f32-6d4e-4ca9-b054-5a20fb0a6303" :xid "0bh5Ix0nweEhMW5Ozxi931")
 
 (defentity :apps/variable
   :euuid #uuid "a39ef6ff-5b89-4313-8a5a-34b354ae37c3" :xid "MCsKVzxJgzPhaq7JUZHhoQ")
@@ -32,8 +68,11 @@
 (defrelation :apps/app->packages
   :euuid #uuid "e9961f98-a7e1-4067-a534-16aaefbae1f0" :xid "Vqy3hyYWRjUK9r6C2e8NHM")
 
-(defrelation :apps/app->deployers
+(defrelation :apps/client->operators
   :euuid #uuid "e956d680-786a-47ed-8d35-961bd40d3070" :xid "VpCMdjdLwW8UL2SkHicVQ3")
+
+(defrelation :apps/app->deployers
+  :euuid #uuid "514ee7b9-c68a-4316-81bd-a8eef308a2c7" :xid "B3LXHz1ah4RdMbaMH7j26J")
 
 (defrelation :apps/app->configuration
   :euuid #uuid "376bb65e-adf5-4b26-83b0-89b817646e95" :xid "7qvqfPrMYA7MXCqcJK2Nur")
@@ -41,7 +80,7 @@
 (defrelation :apps/app->hostnames
   :euuid #uuid "3211a074-bb8f-45aa-a2b6-af0d22cadb0e" :xid "7Bbf1cbfDF2tYgzsWcbVRF")
 
-(defrelation :apps/package->archive
+(defrelation :apps/image->file
   :euuid #uuid "4861a909-2dd3-46e4-aee1-70e3a6c1a0c4" :xid "9wQM4gnEn6uKJkt2RVmC99")
 
 (defrelation :apps/app->variables

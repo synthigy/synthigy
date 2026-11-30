@@ -125,6 +125,8 @@
 
 (def grant "urn:ietf:params:oauth:grant-type:device_code")
 
+(def code-ttl-minutes 15)
+
 (defn validate-client [request]
   (let [{:keys [client_id]
          request-secret :client_secret} request
@@ -282,7 +284,7 @@
         (try
           (let [client (validate-client params)
                 client-id (id/extract client)
-                expires-at (+ (util/now) (util/minutes 5))]
+                expires-at (+ (util/now) (util/minutes code-ttl-minutes))]
             (dataset/stack-entity
              (id/entity :oauth/device-code)
              {:device_code device-code
@@ -309,7 +311,7 @@
                      :verification_uri (core/domain+ "/oauth/device/activate")
                      :verification_uri_complete (core/domain+ (str "/oauth/device/activate?user_code=" user-code))
                      :interval 5
-                     :expires_in 900})})
+                     :expires_in (* 60 code-ttl-minutes)})})
           (catch clojure.lang.ExceptionInfo ex
             (let [{:keys [type description]} (ex-data ex)
                   error-map {"client_not_registered" "invalid_client"
@@ -370,10 +372,14 @@
                                                           :challenge challenge))}))
                          "Cache-Control" "no-cache"}}))
           (redirect-to-canceled [{:keys [user-code device-code]}]
-            (deny! device-code)
-            {:status 302
-             :headers {"Location" (str "/oauth/device/status?value=canceled&user_code=" user-code)
-                       "Cache-Control" "no-cache"}})]
+            (let [client (get-code-client device-code)]
+              (deny! device-code)
+              {:status 302
+               :headers {"Location" (str "/oauth/device/status?"
+                                         (codec/form-encode
+                                          (cond-> {:value "canceled" :flow "device_code" :user_code user-code}
+                                            (get client (id/key)) (assoc :client (str (get client (id/key)))))))
+                         "Cache-Control" "no-cache"}}))]
     (let [{:keys [remote-addr query-params params]} request
           {:keys [action user_code]} params
           {user-agent "user-agent"} (:headers request)
@@ -392,6 +398,7 @@
                  :cookies cookie
                  :body (str (device/authorize {::complete? true
                                                ::device-code device-code
+                                               ::client-name (:name (get-code-client device-code))
                                                ::user-code user_code}))}))
             {:status 400
              :headers {"Content-Type" "text/html"}

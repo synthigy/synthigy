@@ -45,9 +45,9 @@
 
 (defn env-config []
   (merge default-config
-         {:buffer-size        (duck/parse-int-or (env :duckdb-buffer-size) (:buffer-size default-config))
-          :batch-rows         (duck/parse-int-or (env :duckdb-batch-rows) (:batch-rows default-config))
-          :batch-ms           (duck/parse-int-or (env :duckdb-batch-ms) (:batch-ms default-config))
+         {:buffer-size        (:buffer-size default-config)
+          :batch-rows         (:batch-rows default-config)
+          :batch-ms           (:batch-ms default-config)
           :log-max-rows       (duck/parse-int-or (env :duckdb-log-max-rows) (:log-max-rows default-config))
           :log-retention-days (duck/parse-int-or (env :duckdb-log-retention-days) (:log-retention-days default-config))}))
 

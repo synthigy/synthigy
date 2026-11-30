@@ -165,6 +165,15 @@
       (f c)
       (unauthorized request))))
 
+(defn linkable
+  "Provider `provider` when it is active and not yet one of caller `c`'s sign-in methods."
+  [{:keys [user]} provider]
+  (when (string? provider)
+    (let [linked (into #{} (map (comp registry/provider-keyword :provider)) (:external_identities user))]
+      (some (fn [{:keys [name] :as p}]
+              (when (and (= name provider) (not (linked (:provider p)))) name))
+            (registry/list-providers)))))
+
 (defn account-handler
   "GET /oauth/account: the caller's account as JSON, or the account page for a browser; `client_id` and `return` add the way back to that app."
   [request]
@@ -176,6 +185,10 @@
       (not (html? request))
       (if c (json-response 200 (shown c)) (unauthorized request))
 
+      (and c (fresh? c) (linkable c (:link q)))
+      {:status 303
+       :headers {"Location" (page/start-url (:link q) "link" (login/account-path (merge back {:done "linked"})))}}
+
       :else
       (or (custom/custom-page-redirect "account.html" (merge back (select-keys q [:done :error])))
           (if c
@@ -186,7 +199,7 @@
                                       :providers (registry/list-providers)
                                       :params q
                                       :max-display-name max-display-name}))}
-            {:status 303 :headers {"Location" (login/account-login-url back nil)}})))))
+            {:status 303 :headers {"Location" (login/account-login-url back (when (= "password" (:done q)) {:done "password"}))}})))))
 
 (defn clean-display-name
   "Display name as stored: whitespace collapsed and trimmed, control and format characters (bidi overrides) removed."
@@ -255,7 +268,9 @@
                          :data {:action :authenticated :subject :account
                                 :session (core/short-id session)}}
                         "Account step-up by password")
-              (respond request 200 {:fresh true} "reauth")))))))
+              (if-let [link (and (form-post? request) (linkable {:user user} (:link (body-params request))))]
+                (to-page request {:done "reauth" :link link})
+                (respond request 200 {:fresh true} "reauth"))))))))
 
 (defn unlink!
   "Remove sign-in method `xid` from caller `c`, which needs a fresh sign-in; returns [status body]."

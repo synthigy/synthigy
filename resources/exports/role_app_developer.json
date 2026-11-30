@@ -1,47 +1,119 @@
 {
-  "active" : true,
-  "browse_entities" : [ {
-    "xid" : "1ubBUFuDpcpqxY94TECvMw"
-  }, {
-    "xid" : "3vhKU5p1QK9KPoyLoYkYW9"
-  }, {
-    "xid" : "48ttr3UJwRPRv5RMHxLQhD"
-  }, {
-    "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
-  } ],
-  "create_entities" : [ {
-    "xid" : "1ubBUFuDpcpqxY94TECvMw"
-  }, {
-    "xid" : "3vhKU5p1QK9KPoyLoYkYW9"
-  }, {
-    "xid" : "48ttr3UJwRPRv5RMHxLQhD"
-  }, {
-    "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
-  } ],
-  "delete_entities" : [ {
-    "xid" : "1ubBUFuDpcpqxY94TECvMw"
-  }, {
-    "xid" : "3vhKU5p1QK9KPoyLoYkYW9"
-  }, {
-    "xid" : "48ttr3UJwRPRv5RMHxLQhD"
-  }, {
-    "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
-  } ],
-  "description" : "OAuth application surface: clients, their app hostnames and volumes, APIs, scopes. Sessions read-only; tokens and keys are system-only.",
-  "name" : "App Developer",
-  "read_entities" : [ {
-    "xid" : "P2G9jsr3FReSGAs1AfeErp"
-  }, {
-    "xid" : "W2BXVawY82expJoFJAAANX"
-  } ],
-  "update_entities" : [ {
-    "xid" : "1ubBUFuDpcpqxY94TECvMw"
-  }, {
-    "xid" : "3vhKU5p1QK9KPoyLoYkYW9"
-  }, {
-    "xid" : "48ttr3UJwRPRv5RMHxLQhD"
-  }, {
-    "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
-  } ],
-  "xid" : "WpET587T1WTUG2di3J4BXQ"
+  "active": true,
+  "create_entities": [
+    {
+      "xid": "1ubBUFuDpcpqxY94TECvMw"
+    },
+    {
+      "xid": "2kBjxvzeLMG4v2bSrTcv3z"
+    },
+    {
+      "xid": "3vhKU5p1QK9KPoyLoYkYW9"
+    },
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "DK41BPRFuMKYtMzdomVQLU"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "delete_entities": [
+    {
+      "xid": "1ubBUFuDpcpqxY94TECvMw"
+    },
+    {
+      "xid": "2kBjxvzeLMG4v2bSrTcv3z"
+    },
+    {
+      "xid": "3vhKU5p1QK9KPoyLoYkYW9"
+    },
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "description": "OAuth application surface and Apps: clients, their hostnames, variables and volumes, Apps and their images, APIs, scopes; reads client limits. Sessions read-only; tokens and keys are system-only.",
+  "name": "App Developer",
+  "read_entities": [
+    {
+      "xid": "1ubBUFuDpcpqxY94TECvMw"
+    },
+    {
+      "xid": "2kBjxvzeLMG4v2bSrTcv3z"
+    },
+    {
+      "xid": "3vhKU5p1QK9KPoyLoYkYW9"
+    },
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "9B2aznxH7HJ9HsoKFMV9Go"
+    },
+    {
+      "xid": "DK41BPRFuMKYtMzdomVQLU"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "P2G9jsr3FReSGAs1AfeErp"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    },
+    {
+      "xid": "VHs8edb4LphZJ8X3DviL8s"
+    },
+    {
+      "xid": "W2BXVawY82expJoFJAAANX"
+    },
+    {
+      "xid": "WfcjKW6boVAH5LFGehEgKr"
+    }
+  ],
+  "update_entities": [
+    {
+      "xid": "1ubBUFuDpcpqxY94TECvMw"
+    },
+    {
+      "xid": "2kBjxvzeLMG4v2bSrTcv3z"
+    },
+    {
+      "xid": "3vhKU5p1QK9KPoyLoYkYW9"
+    },
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "xid": "WpET587T1WTUG2di3J4BXQ"
 }

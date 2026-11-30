@@ -14,14 +14,3 @@
 /* Synthigy OAuth: sign-in and account setup */
 
 @import url('common.css');
-
-.sy-btn--secondary img,
-.sy-btn--secondary svg {
-  width: 16px !important;
-  height: 16px !important;
-  object-fit: contain;
-}
-
-.sy-form + .sy-divider {
-  margin-top: 20px;
-}

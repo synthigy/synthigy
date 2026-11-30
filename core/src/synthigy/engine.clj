@@ -770,8 +770,10 @@
 
     (and (string? app) (not (str/blank? app))
          (try (dataset/get-entity :iam/app {:xid app} {:xid nil}) (catch clojure.lang.ExceptionInfo _ nil)))
-    (assoc ctx :result (select-keys (host-stats (assoc ctx :columns ["samples"]))
-                                    [:available :reason :step :window :kept :appRows]))
+    (let [r (host-stats (assoc ctx :columns ["samples"]))]
+      (assoc ctx :result (let [capacity (not-empty (select-keys (:latest r) [:cpuCapacityMillicores :memoryTotalBytes]))]
+                           (cond-> (select-keys r [:available :reason :step :window :kept :appRows])
+                             capacity (assoc :capacity capacity)))))
 
     (string? app)
     (throw (ex-info "No such App, or you may not read it" {:code "APP_NOT_FOUND"}))

@@ -17,7 +17,8 @@
    [synthigy.oauth.page.custom :as login]))
 
 (def security-errors
-  #{"redirect_missmatch"
+  #{"redirect_mismatch"
+    "redirect_missmatch"
     "client_not_registered"
     "no_redirections"})
 
@@ -31,13 +32,13 @@
 
 (def error-messages
   {"no_redirections"
-   {:title "Authorization blocked"
+   {:title "Sign-in blocked."
     :sub "This application has no registered return address."
     :message "The authorization request cannot be completed safely, so sign-in was stopped."
     :register-hint? true}
 
    "invalid_login_page"
-   {:title "Configuration error"
+   {:title "Configuration error."
     :sub "This application's login page setting is invalid."
     :foot "Contact the developer of this application to fix it."
     :message-fn (fn [{:keys [client-name invalid-value]}]
@@ -50,42 +51,42 @@
                    [:p "The " [:code "login-page"] " setting must name a login page bundle (lowercase letters, digits and dashes)."]))}
 
    "missing_redirect"
-   {:title "Invalid request"
+   {:title "Invalid request."
     :sub "The request does not say where to return after sign-in."
     :foot "Contact the developer of this application to fix it."
     :message "The authorization request is missing required information."}
 
-   "redirect_missmatch"
-   {:title "Authorization blocked"
+   "redirect_mismatch"
+   {:title "Sign-in blocked."
     :sub "This application asked to return to an unregistered address."
     :message "The return address in this request doesn't match the application's configuration, so sign-in was stopped."
     :register-hint? true}
 
    "missing_response_type"
-   {:title "Invalid request"
+   {:title "Invalid request."
     :sub "The request does not say what it is asking for."
     :foot "Contact the developer of this application to fix it."
     :message "The authorization request is incomplete: it carries no response type."}
 
    "client_not_registered"
-   {:title "Unknown application"
+   {:title "Unknown application."
     :sub "No application with this client ID is registered here."
     :message "This application is not recognized by the authorization server."}
 
    "corrupt_session"
-   {:title "Session error"
+   {:title "Session error."
     :sub "Your sign-in session could not be verified."
     :foot "If this keeps happening, contact your administrator."
     :message "Your authorization session could not be verified. Start the sign-in again from the application."}
 
    "unsupported_grant_type"
-   {:title "Unsupported request"
+   {:title "Unsupported request."
     :sub "This application asked for a sign-in method that is not supported."
     :foot "Contact the developer of this application to fix it."
     :message "The requested authorization method is not supported by this server."}})
 
 (def default-error
-  {:title "Authorization error"
+  {:title "Authorization error."
    :sub "Sign-in could not continue."
    :foot "If this keeps happening, contact support."
    :message "An error occurred during authorization."})
@@ -95,7 +96,7 @@
   ([error-type] (error-html error-type nil))
   ([error-type context]
    (let [security? (contains? security-errors error-type)
-         {:keys [title sub foot message message-fn register-hint?]} (get error-messages error-type default-error)
+         {:keys [title sub foot message message-fn register-hint?]} (get error-messages ({"redirect_missmatch" "redirect_mismatch"} error-type error-type) default-error)
          context (when (map? context) context)
          client-name (not-empty (str (:client-name context)))
          tone (if security? "tone-error" "tone-warn")
@@ -107,28 +108,27 @@
      (assets/document
       {:title (str title " · Synthigy")
        :css "error.css"
-       :chip client-name
-       :status [:span.sy-status-item {:class tone} (assets/icon glyph) [:span code]]}
-      [:div.sy-card.sy-card--wide.sy-card--center
-       [:div.sy-card-head
-        (assets/hero {:tone tone :glyph glyph :title title :text sub}
-                     (assets/code-chip code))]
-       [:div.sy-card-body
-        (when security?
-          [:div.sy-msg.tone-error
-           [:span.sy-msg-icon (assets/icon :key-round)]
-           [:span.sy-msg-text "Do not enter your password or any other credentials."]])
-        [:div.sy-prose
-         (if message-fn
-           (message-fn context)
-           [:p message])]
-        (when register-hint?
-          (register-hint client-name (:redirect-uri context)))]
-       [:div.sy-card-foot
-        (cond
-          security? "If you were redirected here unexpectedly, close this window."
-          (not (str/blank? foot)) foot
-          :else "Contact the developer or administrator of this application.")]]))))
+       :caption "You were signing in to"}
+      [:div {:class (str "sy-card " tone)}
+       (assets/head {:eyebrow "Sign-in error" :title title :lead sub
+                     :tile-glyph glyph :tile-tone (if security? :error :warn)})
+       (when security?
+         [:div.sy-msg.tone-error
+          [:span.sy-msg-icon (assets/icon :key-round)]
+          [:span.sy-msg-text "Do not enter your password or any other credentials."]])
+       [:div.sy-prose
+        (if message-fn
+          (message-fn context)
+          [:p message])]
+       (when register-hint?
+         (register-hint client-name (:redirect-uri context)))
+       (assets/receipt [["Error" code (str "sy-code " tone)] ["App" client-name]])
+       (assets/foot
+        (assets/note (if security? :x :rotate-ccw)
+                     (cond
+                       security? "If you were redirected here unexpectedly, close this window."
+                       (not (str/blank? foot)) foot
+                       :else "Contact the developer or administrator of this application.")))]))))
 
 (defn render-error-page
   "OAuth error page as a 400 HTTP response, used when redirect_uri is

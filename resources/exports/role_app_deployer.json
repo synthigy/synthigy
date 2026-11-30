@@ -1,40 +1,77 @@
 {
-  "active" : true,
-  "create_entities" : [ {
-    "xid" : "MCsKVzxJgzPhaq7JUZHhoQ"
-  }, {
-    "xid" : "SibsLcBKQStgE3nnix9Kfv"
-  }, {
-    "xid" : "DK41BPRFuMKYtMzdomVQLU"
-  } ],
-  "delete_entities" : [ {
-    "xid" : "MCsKVzxJgzPhaq7JUZHhoQ"
-  }, {
-    "xid" : "SibsLcBKQStgE3nnix9Kfv"
-  } ],
-  "description" : "Deploys packages and variables for the apps it is a deployer of, uploads their archives, and reads their hostnames, volumes and configuration.",
-  "name" : "App Deployer",
-  "read_entities" : [ {
-    "xid" : "1ubBUFuDpcpqxY94TECvMw"
-  }, {
-    "xid" : "MCsKVzxJgzPhaq7JUZHhoQ"
-  }, {
-    "xid" : "SibsLcBKQStgE3nnix9Kfv"
-  }, {
-    "xid" : "DK41BPRFuMKYtMzdomVQLU"
-  }, {
-    "xid" : "WfcjKW6boVAH5LFGehEgKr"
-  }, {
-    "xid" : "48ttr3UJwRPRv5RMHxLQhD"
-  }, {
-    "xid" : "VHs8edb4LphZJ8X3DviL8s"
-  }, {
-    "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
-  } ],
-  "update_entities" : [ {
-    "xid" : "MCsKVzxJgzPhaq7JUZHhoQ"
-  }, {
-    "xid" : "SibsLcBKQStgE3nnix9Kfv"
-  } ],
-  "xid" : "C9myrHx3HXke5F15mVym8P"
+  "active": true,
+  "create_entities": [
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "DK41BPRFuMKYtMzdomVQLU"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "delete_entities": [
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "description": "Deploys Apps it is a deployer of (publishes images, chooses the active one) and operates clients it is an operator of (variables, hostnames, restarts); reads their App, images, state, volumes and configuration.",
+  "name": "App Deployer",
+  "read_entities": [
+    {
+      "xid": "1ubBUFuDpcpqxY94TECvMw"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "DK41BPRFuMKYtMzdomVQLU"
+    },
+    {
+      "xid": "WfcjKW6boVAH5LFGehEgKr"
+    },
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "VHs8edb4LphZJ8X3DviL8s"
+    },
+    {
+      "xid": "2kBjxvzeLMG4v2bSrTcv3z"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "9B2aznxH7HJ9HsoKFMV9Go"
+    }
+  ],
+  "update_entities": [
+    {
+      "xid": "48ttr3UJwRPRv5RMHxLQhD"
+    },
+    {
+      "xid": "MCsKVzxJgzPhaq7JUZHhoQ"
+    },
+    {
+      "xid": "MRMCqeANX8Bs3izzH6ywKs"
+    },
+    {
+      "xid": "SibsLcBKQStgE3nnix9Kfv"
+    }
+  ],
+  "xid": "C9myrHx3HXke5F15mVym8P"
 }

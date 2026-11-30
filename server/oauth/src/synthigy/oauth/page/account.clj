@@ -87,13 +87,15 @@
    "missing_xid"              "Nothing selected."})
 
 (defn notice
-  [{:keys [done error]}]
+  [{:keys [done error link]} labels fresh?]
   (cond
     error [(if (#{"reauth_required" "link_reauth_required"} error) :warn :error)
            (or (error-text error)
                (page.login/federated-errors error)
                "Something went wrong. Try again.")]
-    done  (when-let [t (done-text done)] [:success t])))
+    (and link (not fresh?)) [:warn (str "Confirm it's you to link " (labels link link) ".")]
+    (= done "reauth") nil
+    done (when-let [t (done-text done)] [:success t])))
 
 (def ^:dynamic *carry*
   "The `client_id` and `return` of the app that sent the user here, kept on every link and form."
@@ -108,20 +110,19 @@
   [provider mode return]
   (str "/oauth/federated/start?" (codec/form-encode {:provider provider :mode mode :return return})))
 
-(defn post-button
-  "A one-button form posting `fields` to `action`."
-  [action fields label & [primary?]]
-  [:form.sy-inline {:method "post" :action (at action) :data-sy-busy ""}
-   (for [[k v] fields] [:input {:type "hidden" :name (name k) :value (str v)}])
-   [:button {:type "submit" :class (str "sy-btn sy-btn--sm " (if primary? "sy-btn--primary" "sy-btn--secondary"))}
-    [:span.sy-btn-label label]
-    [:span.sy-spin {:aria-hidden "true"}]]])
-
-(defn action-button
-  [label]
-  [:button.sy-btn.sy-btn--secondary.sy-btn--sm {:type "submit"}
+(defn small-button
+  [label & [{:keys [hidden?]}]]
+  [:button (cond-> {:type "submit" :class (str "sy-btn sy-btn--secondary sy-btn--sm" (when hidden? " is-reserved"))}
+             hidden? (assoc :tabindex "-1" :aria-hidden "true" :disabled true))
    [:span.sy-btn-label label]
    [:span.sy-spin {:aria-hidden "true"}]])
+
+(defn post-button
+  "A one-button form posting `fields` to `action`; `hidden?` keeps its space without showing it."
+  [action fields label & [opts]]
+  [:form.sy-inline {:method "post" :action (at action) :data-sy-busy ""}
+   (for [[k v] fields] [:input {:type "hidden" :name (name k) :value (str v)}])
+   (small-button label opts)])
 
 (defn section
   [title sub & body]
@@ -131,72 +132,110 @@
    (into [:div.sy-section-body] body)])
 
 (defn row
-  [title sub & actions]
+  [title subs & actions]
   [:div.sy-row
    [:div.sy-row-main
     [:div.sy-row-title title]
-    (when sub [:div.sy-row-sub sub])]
+    (for [[cls text] subs :when (not (str/blank? text))]
+      [:div {:class cls} text])]
    (into [:div.sy-row-actions] actions)])
+
+(defn confirm-band
+  [{:keys [has_password]} linked fresh? link]
+  [:div {:class (str "sy-band" (when fresh? " is-fresh"))}
+   (if fresh?
+     [:div.sy-band-done
+      (assets/tile nil :shield-check)
+      [:div
+       [:p.sy-band-title "Confirmed."]
+       [:p.sy-band-sub "For the next few minutes you can change sign-in methods and sign out everywhere."]]]
+     (list
+      [:div.sy-band-text
+       [:h2.sy-section-title "Confirm it's you"]
+       [:p.sy-section-sub "Changing sign-in methods or signing out everywhere needs a recent sign-in."]]
+      [:div.sy-band-act
+       (when (or has_password (empty? linked))
+         [:form.sy-form {:method "post" :action (at "/oauth/account/reauth") :data-sy-busy ""}
+          (when link [:input {:type "hidden" :name "link" :value link}])
+          [:div.sy-field
+           [:div.sy-label-row [:label.sy-label {:for "reauth_password"} "Password"] [:span.sy-slot]]
+           [:div.sy-inline-field
+            [:div.sy-control
+             [:input.sy-input {:id "reauth_password" :name "password" :type "password"
+                               :autocomplete "current-password" :spellcheck "false"
+                               :autofocus (when link true)}]
+             [:button.sy-input-btn {:type "button" :data-sy-reveal "reauth_password"
+                                    :aria-label "Show password" :aria-pressed "false"}
+              (assets/icon :eye "when-hidden")
+              (assets/icon :eye-off "when-shown")]]
+            (small-button "Confirm")]]])
+       (when (seq linked)
+         (list
+          (when (or has_password (empty? linked)) (page.login/divider))
+          [:div.sy-stack
+           (for [{:keys [name label] :as p} linked]
+             [:a.sy-btn.sy-btn--secondary
+              {:href (start-url name "reauth" (at "/oauth/account" (cond-> {:done "reauth"} link (assoc :link link))))}
+              (assets/provider-mark p)
+              [:span.sy-btn-label "Continue with " label]])]))]))])
 
 (defn profile-section
   [{:keys [display_name]} max-display-name]
   (section "Display name" "What others see next to your work. Leave it empty to use your sign-in name."
            [:form.sy-form {:method "post" :action (at "/oauth/account/profile") :data-sy-busy ""}
-            (page.login/text-field {:id "display_name" :name "display_name" :label "Display name"
-                                    :icon :user-round :value (or display_name "")
-                                    :maxlength (str max-display-name)
-                                    :autocomplete "nickname" :spellcheck "false"})
-            (action-button "Save")]))
+            [:div.sy-inline-field
+             [:div.sy-control
+              [:input.sy-input {:id "display_name" :name "display_name" :aria-label "Display name"
+                                :value (or display_name "") :maxlength (str max-display-name)
+                                :autocomplete "nickname" :spellcheck "false"}]]
+             (small-button "Save")]]))
 
 (defn password-section
   []
   (section "Password" "Changing it signs you out everywhere, this device too."
            [:form.sy-form {:method "post" :action (at "/oauth/account/password") :data-sy-busy ""}
             (page.login/password-field {:id "current_password" :name "current_password"
-                                        :label "Current password" :icon :lock
+                                        :label "Current password"
                                         :autocomplete "current-password" :spellcheck "false"})
             (page.login/password-field {:id "new_password" :name "new_password"
-                                        :label "New password" :icon :lock
+                                        :label "New password"
+                                        :slot (str credentials/min-password-length "+ characters")
                                         :minlength (str credentials/min-password-length)
                                         :autocomplete "new-password" :spellcheck "false"})
-            (action-button "Change password")]))
-
-(defn confirm-section
-  [{:keys [has_password]} linked]
-  (section "Confirm it's you" "Changing sign-in methods or signing out everywhere needs a recent sign-in."
-           (when (or has_password (empty? linked))
-             [:form.sy-form {:method "post" :action (at "/oauth/account/reauth") :data-sy-busy ""}
-              (page.login/password-field {:id "reauth_password" :name "password" :label "Password"
-                                          :icon :lock :autocomplete "current-password"
-                                          :spellcheck "false"})
-              (action-button "Confirm")])
-           (when (seq linked)
-             (list
-              (when (or has_password (empty? linked)) [:div.sy-divider "or"])
-              (page.login/provider-buttons
-               linked
-               (fn [{:keys [name]}] (start-url name "reauth" (at "/oauth/account" {:done "reauth"}))))))))
+            [:div.sy-form-end (small-button "Change password")]]))
 
 (defn identities-section
   [identities providers fresh?]
   (let [labels (into {} (map (juxt :provider :label)) providers)
         linked (into #{} (map (comp registry/provider-keyword :provider)) identities)
         open   (remove (comp linked :provider) providers)]
-    (section "Sign-in methods" (when-not fresh? "Confirm it's you to add or remove one.")
+    (section "Sign-in methods" (if fresh? "Unlink one, or add another." "Confirm it's you to add or remove one.")
              (if (empty? identities)
-               [:p.sy-row-sub "You sign in with your password."]
+               [:div.sy-rows (row "Password" [["sy-row-sub" "You sign in with your password."]])]
                [:div.sy-rows
                 (for [{:keys [xid provider email linked_at]} identities
                       :let [k (registry/provider-keyword provider)]]
                   (row (or (labels k) (str/capitalize (name k)))
-                       (str/join " · " (remove str/blank? [email (some->> (ts linked_at) (str "linked "))]))
-                       (when fresh? (post-button "/oauth/account/identities/unlink" {:xid xid} "Unlink"))))])
-             (when (and fresh? (seq open))
-               [:div.sy-stack.sy-section-more
-                (for [{:keys [name label] :as p} open]
-                  [:a.sy-btn.sy-btn--secondary {:href (start-url name "link" (at "/oauth/account" {:done "linked"}))}
-                   (assets/provider-mark p)
-                   [:span.sy-btn-label "Link " label]])]))))
+                       [["sy-row-sub" (str/join " · " (remove str/blank? [email (some->> (ts linked_at) (str "linked "))]))]]
+                       (post-button "/oauth/account/identities/unlink" {:xid xid} "Unlink" {:hidden? (not fresh?)})))])
+             (when (seq open)
+               [:div.sy-add
+                [:div.sy-add-head
+                 [:span.sy-caps "Add another"]
+                 [:span.sy-add-hint
+                  (if fresh?
+                    (list (assets/icon :lock-open) "Opens the provider, then comes back")
+                    "You'll confirm it's you first")]]
+                [:div.sy-add-grid
+                 (for [{:keys [name label] :as p} open]
+                   [:a.sy-btn.sy-btn--secondary.sy-add-btn
+                    {:href (if fresh?
+                             (start-url name "link" (at "/oauth/account" {:done "linked"}))
+                             (at "/oauth/account" {:link name}))
+                     :aria-label (str (if fresh? "Link " "Confirm it's you, then link ") label)}
+                    (assets/provider-mark p)
+                    [:span.sy-btn-label label]
+                    [:span.sy-add-state (assets/icon (if fresh? :plus :lock))]])]]))))
 
 (defn sessions-section
   [sessions fresh?]
@@ -205,15 +244,16 @@
             (for [{:keys [xid client flow ip agent started last_seen current]} sessions]
               (row (list (device-label agent)
                          (when current [:span.sy-pill "This device"]))
-                   (str/join " · " (remove str/blank? [(or client (flow-labels flow))
-                                                       ip
-                                                       (some->> (ts (or last_seen started)) (str "active "))]))
+                   [["sy-row-sub" (str/join " · " (remove str/blank? [(or client (flow-labels flow)) ip]))]
+                    ["sy-row-meta" (some->> (ts (or last_seen started)) (str "active "))]]
                    (post-button "/oauth/account/sessions/revoke" {:xid xid} "Sign out")))]
            (when (< 1 (count sessions))
-             (if fresh?
-               [:div.sy-section-more
-                (post-button "/oauth/account/sessions/revoke" {:all_others true} "Sign out everywhere else")]
-               [:p.sy-row-sub.sy-section-more "Confirm it's you to sign out everywhere else at once."]))))
+             [:div.sy-section-end
+              (if fresh?
+                [:form.sy-inline {:method "post" :action (at "/oauth/account/sessions/revoke") :data-sy-busy ""}
+                 [:input {:type "hidden" :name "all_others" :value "true"}]
+                 [:button.sy-link.sy-link--strong {:type "submit"} [:span "Sign out everywhere else"]]]
+                [:p.sy-section-sub "Confirm it's you to sign out everywhere else at once."])])))
 
 (defn render
   "The account page for `account` (as `GET /oauth/account` answers it), with the outcome of the last action from `params`."
@@ -223,22 +263,32 @@
           {:keys [login display_name has_password]} profile
           linked-kws (into #{} (map (comp registry/provider-keyword :provider)) identities)
           linked     (filter (comp linked-kws :provider) providers)
-          [tone text] (notice params)]
+          labels     (into {} (map (juxt :name :label)) providers)
+          link       (some (fn [{:keys [name provider]}]
+                             (when (and (= name (:link params)) (not (linked-kws provider))) name))
+                           providers)
+          [tone text] (notice (assoc params :link link) labels fresh)]
       (assets/document
        {:title "Your account · Synthigy"
         :css "account.css"
-        :chip "Your account"
-        :status [:span.sy-status-item (assets/icon :user-round) [:span login]]}
+        :caption "Your account on"
+        :wide? true}
        [:div.sy-card.sy-card--account
-        [:div.sy-card-head
-         [:h1.sy-card-title (or (not-empty display_name) login)]
-         (assets/voice {:id "voice" :tone tone} (list "Signed in as " [:b login]) text)]
-        [:div.sy-card-body
-         (profile-section profile max-display-name)
-         (when has_password (password-section))
-         (when-not fresh (confirm-section profile linked))
-         (identities-section identities providers fresh)
-         (sessions-section sessions fresh)]
-        (when back
-          [:div.sy-card-foot
-           [:a.sy-link {:href (:uri back)} (assets/icon :arrow-left) [:span "Back to " (:name back)]]])]))))
+        (assets/head {:eyebrow "Your account"
+                      :title (or (not-empty display_name) login)
+                      :voice-id "voice"
+                      :tone tone
+                      :text text
+                      :lead (list "Signed in as " [:b login])})
+        (confirm-band profile linked fresh link)
+        [:div.sy-columns
+         [:div.sy-column
+          (profile-section profile max-display-name)
+          (when has_password (password-section))]
+         [:div.sy-column
+          (identities-section identities providers fresh)
+          (sessions-section sessions fresh)]]
+        (assets/foot
+         (when back
+           [:a.sy-link {:href (:uri back)} (assets/icon :arrow-left) [:span "Back to " (:name back)]])
+         "/oauth/account")]))))

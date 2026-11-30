@@ -3,6 +3,55 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.6.2] — 2026-11-30
+
+### Added
+- **App State says what the container actually runs at.** `app-state` answers
+  the endpoint the container dials (`running.endpoint` — the portal's
+  rewritten address, not the URL a browser uses) and its effective limits
+  (`limits: memory_mb, cpu_millicores`), both absent when nothing runs, plus
+  `written_on`: the time of the client's last state write, so a UI can say
+  "failed 12 min ago" without guessing (Synthigy Apps model 0.3.14).
+
+### Changed
+- **The App Configuration is the cap.** A set configuration value is what the
+  container runs at; the image's ask is only the default when there is none
+  (engine defaults stay 256 MB / 500 m). Raising a configuration and
+  restarting now grants the container more — before, the configuration was
+  only a ceiling and a noisy App had no runtime remedy short of re-publishing
+  its image. An image asking above the configuration still refuses to start,
+  and a configuration change now reports `restartNeeded.limits`, which the
+  Apps UI's "Save and restart" acts on.
+
+### Fixed
+- A crashed App restarts on its image with a secret the engine mints — its
+  swept container left nothing to inherit (`NO_TOKEN` was the old outcome).
+- Failed starts are honest: a failed restart says "The App still runs as it
+  was" only when the previous container survived, "The App did not start" with
+  a failed status otherwise, and a failed start clears the old crash record
+  instead of reading as a live retry loop ("retry 3 · next <gone>").
+
+### Changed
+- **New sign-in, device, status and account pages.** Every built-in OAuth page
+  has the new look: a card anchored from the top, the instance name and
+  address above it, and the Synthigy mark bottom left. The account page has two
+  columns and lists every sign-in method you can link; picking one asks you to
+  confirm it's you, then goes straight on to linking it. Nothing on these pages
+  moves when a message appears or a button is busy. Custom login pages built on
+  `login.css` need the new markup: see the example login page.
+- Signing out with no `post_logout_redirect_uri` shows a signed-out page
+  (it answered with the text "User logged out!").
+
+### Removed
+- Environment variables that only tuned internals now use their defaults:
+  `SYNTHIGY_LOG_HOST` (use `SYNTHIGY_NODE_ID`), `SYNTHIGY_LOG_RING_SIZE`,
+  `SYNTHIGY_AUDIT_RING_SIZE`, `SYNTHIGY_LOG_POLL_INTERVAL_MS`,
+  `SYNTHIGY_SERVER_SSE_MAX_LIFETIME_MS`, `SYNTHIGY_VAULT_TIMEOUT_MS`,
+  `SYNTHIGY_ENCRYPTION_WEBHOOK_TIMEOUT_MS`, `POSTGRES_DRAINER_POOL_SIZE`,
+  `POSTGRES_JIT`, and the `*_BUFFER_SIZE`, `*_BATCH_ROWS` and `*_BATCH_MS`
+  settings of the SQLite, ClickHouse and DuckDB log stores. Setting them has no
+  effect.
+
 ## [0.6.1] — 2026-11-26
 
 ### Added
@@ -27,6 +76,9 @@ described in their [GitHub release notes](https://github.com/synthigy/synthigy/r
 - `/data` reads `Accept` with parameters, so `application/transit+json; charset=utf-8` now
   answers transit.
 - Dataset patch level 1.9.1, so clients can tell these answers apart.
+- The sign-in error code for a return address the client does not register is now spelled
+  `redirect_mismatch` (it was `redirect_missmatch`). A custom `error.html` that checks the
+  code should check the new spelling; the old one still renders the built-in page.
 
 ## [0.6.0] — 2026-11-24
 

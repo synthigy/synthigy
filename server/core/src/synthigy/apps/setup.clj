@@ -13,6 +13,7 @@
   "The Synthigy Apps model and App roles the module ships."
   (:require
    [patcho.patch :as patch]
+   [synthigy.apps.migrate :as migrate]
    [synthigy.apps.model]
    [synthigy.dataset :as dataset]
    [synthigy.dataset.id :as id]
@@ -31,15 +32,36 @@
 (defn shipped-version [] (dataset/<-resource model-resource))
 
 (defn import-roles!
-  "Import the App roles and reload IAM's rules now; its own reload waits for a debounced delta."
+  "Import each shipped App role that does not exist yet and reload IAM's rules; an existing role keeps the grants an admin gave it."
   []
   (access/with-principal nil
-    (doseq [r role-resources]
-      (transfer/import-role r)))
+    (doseq [r role-resources
+            :let [p (transfer/read-payload r)
+                  x (or (:xid p) (get p "xid"))]
+            :when (nil? (dataset/get-entity :iam/user-role {(id/key) x} {(id/key) nil}))]
+      (transfer/import-role r)
+      (log/info {:id ::role-imported :data {:action :importing :subject :role-access :role x :resource r}}
+                (str "Imported the shipped role " r))))
+  (access/load-rules))
+
+(def developer-role "WpET587T1WTUG2di3J4BXQ")
+
+(def deployer-role "C9myrHx3HXke5F15mVym8P")
+
+(def program-role "QzM4DheVDJC86jBHCTaQCE")
+
+(defn grant!
+  "Add grants to an existing role, once, as a logged upgrade step: {:read_entities [entity-xid ...] ...}."
+  [role grants why]
+  (access/with-principal nil
+    (when (dataset/get-entity :iam/user-role {(id/key) role} {(id/key) nil})
+      (dataset/stack-entity :iam/user-role (into {(id/key) role}
+                                                 (for [[k xs] grants] [k (mapv (fn [x] {(id/key) x}) xs)])))
+      (log/info {:id ::role-granted :data {:action :upgraded :subject :role-access :role role :grants grants}} why)))
   (access/load-rules))
 
 (defn level-model!
-  "Deploy the shipped Synthigy Apps version when none is deployed or the deployed one is older, then stack the client roles onto it."
+  "Deploy the shipped Synthigy Apps version when none is deployed or the deployed one is older, then stack the client roles onto it; packages of a model before App Image move to Apps."
   []
   (access/with-principal nil
     (let [{shipped :name :as v} (shipped-version)
@@ -48,8 +70,37 @@
         (log/info {:id ::deploying :data {:action :deploying :subject :apps-model
                                           :shipped shipped :deployed deployed}}
                   "Deploying the Synthigy Apps model")
-        (dataset/deploy! v)
-        (dataset/reload)
-        (import-roles!)))))
+        (let [packages (when (and deployed (version/newer? migrate/first-image-version deployed))
+                         (migrate/capture))]
+          (dataset/deploy! v)
+          (dataset/reload)
+          (import-roles!)
+          (when (seq packages)
+            (migrate/apply! packages)))))))
 
-(patch/current-version :synthigy/apps "1.5.0")
+(patch/current-version :synthigy/apps "1.6.0")
+
+(defn upgrade-1-6-0!
+  "Bring roles shipped before App Image to the grants the role files ship now, without touching what an admin added."
+  []
+  (let [{:keys [client api hostname volume app image state variable configuration file folder]}
+        {:client "1ubBUFuDpcpqxY94TECvMw" :api "3vhKU5p1QK9KPoyLoYkYW9" :hostname "48ttr3UJwRPRv5RMHxLQhD"
+         :volume "2kBjxvzeLMG4v2bSrTcv3z" :app "MRMCqeANX8Bs3izzH6ywKs" :image "SibsLcBKQStgE3nnix9Kfv"
+         :state "9B2aznxH7HJ9HsoKFMV9Go" :variable "MCsKVzxJgzPhaq7JUZHhoQ" :configuration "VHs8edb4LphZJ8X3DviL8s"
+         :file "DK41BPRFuMKYtMzdomVQLU" :folder "WfcjKW6boVAH5LFGehEgKr"}]
+    (when (access/with-principal nil (dataset/get-entity :iam/user-role {(id/key) developer-role} {(id/key) nil}))
+      (access/with-principal nil
+        (dataset/sync-entity :iam/user-role {(id/key) developer-role :browse_entities []}))
+      (log/info {:id ::role-browse-dropped :data {:action :upgraded :subject :role-access :role developer-role}}
+                "App Developer no longer browses: the row rules decide what it sees"))
+    (grant! developer-role {:read_entities [client api hostname volume app image state variable configuration file folder]
+                            :create_entities [variable app image file] :update_entities [variable app image]
+                            :delete_entities [variable app image]}
+            "App Developer reads through the row rules, makes its Apps and images, and manages its clients' variables")
+    (grant! deployer-role {:read_entities [app state] :update_entities [app image hostname]
+                           :create_entities [image hostname] :delete_entities [image hostname]}
+            "App Deployer publishes images, chooses the active one and names the Apps it deploys")
+    (grant! program-role {:read_entities [state]}
+            "App Program reads its own App State")))
+
+(patch/upgrade :synthigy/apps "1.6.0" (upgrade-1-6-0!))

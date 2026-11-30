@@ -34,7 +34,6 @@ Where the instance lives and which engine runs.
 | `SYNTHIGY_IAM_ROOT_URL` |  | Public URL of this instance, e.g. `https://id.example.com`. Issuer of tokens and base of every login and redirect link — set it whenever the instance is reached by any other name than localhost. |
 | `SYNTHIGY_SERVER_ALLOWED_ORIGINS` |  | Extra browser origins allowed to call the API, comma separated ([CORS.md](CORS.md)). |
 | `SYNTHIGY_SERVER_TRUST_PROXY` |  | IPs or CIDRs of the reverse proxies in front of the engine, comma separated, e.g. `127.0.0.1/32,::1/128`. Only a request arriving from one of them has its `X-Forwarded-For`, `-Host` and `-Proto` believed ([PROXY.md](PROXY.md)). |
-| `SYNTHIGY_SERVER_SSE_MAX_LIFETIME_MS` | `900000` | Longest life of one subscription stream, in milliseconds, before the server closes it; clients reconnect on their own. |
 | `SYNTHIGY_HTTPKIT_MAX_BODY` | `26214400` | Largest request body the http-kit server accepts, in bytes, and so the largest file one upload can carry ([FILES.md](FILES.md)). http-kit holds every body in memory; the Enso and Jetty servers stream and have no limit. |
 
 ## Files
@@ -74,8 +73,6 @@ The `postgres` and `postgres-clickhouse` bundles. Synthigy never creates the dat
 | `POSTGRES_USER` | `postgres` | User. |
 | `POSTGRES_PASSWORD` |  | Password. |
 | `POSTGRES_POOL_SIZE` | `50` | Connections in the main pool. |
-| `POSTGRES_DRAINER_POOL_SIZE` | `2` | Connections of the separate pool that writes audit history. |
-| `POSTGRES_JIT` | `off` | PostgreSQL JIT for engine connections. `on` restores the server's own setting. Off by default because the engine's short queries pay hundreds of milliseconds of JIT compile time. |
 
 ## Logs and traffic (local)
 
@@ -85,9 +82,6 @@ The `sqlite` and `postgres` bundles keep logs and traffic in `<home>/db/logs.db`
 |---|---|---|
 | `SQLITE_LOGS_MAX_MB` | `1024` | Size cap of the log file. |
 | `SQLITE_LOGS_RETENTION_DAYS` | `30` | Days logs are kept. |
-| `SQLITE_LOGS_BUFFER_SIZE` | `8192` | Log entries held in memory while waiting to be written. |
-| `SQLITE_LOGS_BATCH_ROWS` | `500` | Most rows written in one batch. |
-| `SQLITE_LOGS_BATCH_MS` | `250` | Longest wait, in milliseconds, before a batch is written. |
 
 ## ClickHouse
 
@@ -100,9 +94,6 @@ The `postgres-clickhouse` bundle sends audit, logs and traffic to ClickHouse.
 | `CLICKHOUSE_USER` |  | User. |
 | `CLICKHOUSE_PASSWORD` |  | Password. |
 | `CLICKHOUSE_LOG_RETENTION_DAYS` | `30` | Days logs are kept, applied when the table is created. |
-| `CLICKHOUSE_BUFFER_SIZE` | `8192` | Rows held in memory while waiting to be written. |
-| `CLICKHOUSE_BATCH_ROWS` | `500` | Most rows written in one batch. |
-| `CLICKHOUSE_BATCH_MS` | `1000` | Longest wait, in milliseconds, before a batch is written. |
 
 ## Logging and audit
 
@@ -110,9 +101,6 @@ The `postgres-clickhouse` bundle sends audit, logs and traffic to ClickHouse.
 |---|---|---|
 | `SYNTHIGY_LOG_LEVEL` | `info` | Lowest level logged: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. |
 | `SYNTHIGY_LOG_NS` |  | Per-namespace levels, comma separated: `synthigy.dataset*=debug,synthigy.oauth=warn`. |
-| `SYNTHIGY_LOG_HOST` |  | Host name stamped on log rows. Default: the machine's host name. |
-| `SYNTHIGY_LOG_RING_SIZE` | `10000` | Log entries kept in memory before the log store is up. |
-| `SYNTHIGY_LOG_POLL_INTERVAL_MS` | `10000` | How often, in milliseconds, log settings changed in the console are picked up. |
 | `SYNTHIGY_AUDIT_ALL` |  | `true`: record history for every entity and relation, not only the ones marked for audit in the model. |
 | `SYNTHIGY_NODE_ID` |  | Name of this node on traffic and log rows. Default: derived from the machine. |
 
@@ -130,10 +118,8 @@ The master key protects the data keys that encrypt sensitive attributes. Keep it
 | `SYNTHIGY_VAULT_ROLE` |  | Role for Vault's JWT/Kubernetes login. |
 | `SYNTHIGY_VAULT_MOUNT` |  | Mount of the JWT/Kubernetes auth method. |
 | `SYNTHIGY_VAULT_JWT_PATH` |  | File holding the JWT for that login, e.g. a Kubernetes service account token. |
-| `SYNTHIGY_VAULT_TIMEOUT_MS` |  | Timeout of one Vault call. |
 | `SYNTHIGY_ENCRYPTION_WEBHOOK_URL` |  | Your own key service: data keys are wrapped and unwrapped by POSTing to this URL. |
 | `SYNTHIGY_ENCRYPTION_WEBHOOK_SECRET` |  | Shared secret sent to the key webhook. |
-| `SYNTHIGY_ENCRYPTION_WEBHOOK_TIMEOUT_MS` |  | Timeout of one webhook call. |
 
 ## Client connection
 

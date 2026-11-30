@@ -355,7 +355,7 @@ Branch on `error.code`; messages may change. An error with a `rule` carries
 Use `watch` in an SDK. Underneath, `GET /data/events` is a server-sent event stream
 of what changed, scoped by `POST /data/subscription/set`; the SDK re-runs your query
 on each event, so every refresh passes access rules again. Streams close after
-`SYNTHIGY_SERVER_SSE_MAX_LIFETIME_MS` and SDKs reconnect.
+15 minutes and SDKs reconnect.
 
 ## History
 

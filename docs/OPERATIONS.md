@@ -150,6 +150,8 @@ starts do not need it.
 
 ## On the internet
 
-The engine speaks plain HTTP; put it behind a reverse proxy that terminates
-TLS, and set `SYNTHIGY_IAM_ROOT_URL` to the public URL. See
+The engine speaks plain HTTP. On a Linux server, `sudo synthigy service install
+--domain <name>` makes the portal the TLS front, with certificates from Let's
+Encrypt or your own files. Otherwise put the instance behind your reverse proxy
+or load balancer and set `SYNTHIGY_IAM_ROOT_URL` to the public URL. See
 [PROXY.md](PROXY.md).

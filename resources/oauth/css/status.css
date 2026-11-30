@@ -11,10 +11,6 @@
  *   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
  */
 
-/* Synthigy OAuth: terminal status */
+/* Synthigy OAuth: terminal status and sign-out */
 
 @import url('common.css');
-
-.sy-card-body > * + * {
-  margin-top: 18px;
-}

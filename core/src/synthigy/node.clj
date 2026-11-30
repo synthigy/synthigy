@@ -26,8 +26,7 @@
 
 (def hostname
   (delay
-    (or (env :synthigy-log-host)
-        (env :hostname)
+    (or (env :hostname)
         (try (.getHostName (InetAddress/getLocalHost))
              (catch Throwable _ nil)))))
 

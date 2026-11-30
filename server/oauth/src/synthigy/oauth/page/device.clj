@@ -57,65 +57,86 @@
             readonly? (assoc :readonly true :tabindex "-1")
             invalid? (assoc :aria-invalid "true"))])
 
+(def hints
+  "Errors the person fixes somewhere else; the foot says where."
+  {:malicous-ip "Use the device's network, then try again."
+   :malicious-user-agent "Open it in the browser the device opened."})
+
 (defn code-field
-  [chars readonly? invalid?]
+  [chars readonly? invalid? slot]
   (let [box (partial code-box chars readonly? invalid?)]
     [:div.sy-field
-     [:div.sy-label-row [:span.sy-label {:id "code-label"} "Device code"]]
+     [:div.sy-label-row
+      [:span.sy-label {:id "code-label"} "Device code"]
+      [:span.sy-slot [:span.sy-slot-text {:id "code-slot"} slot]]]
      [:div.sy-otp {:role "group" :aria-labelledby "code-label"}
       [:div.sy-otp-group (map box (range 0 4))]
       [:span.sy-otp-sep {:aria-hidden "true"}]
       [:div.sy-otp-group (map box (range 4 code-length))]]]))
 
-(defn button
-  [tone label attrs]
-  [:button (merge {:class (str "sy-btn sy-btn--" (name tone)) :type "submit"} attrs)
-   [:span.sy-btn-label label]
-   [:span.sy-spin {:aria-hidden "true"}]])
+(defn expired-card
+  [code text]
+  [:div.sy-card.tone-warn
+   (assets/head {:eyebrow "Session expired"
+                 :title "Timed out."
+                 :tile-glyph :timer-off
+                 :tile-tone :warn
+                 :lead (str/replace text "Enter the code again." "Nothing was connected.")})
+   (assets/receipt [["Error" code "sy-code tone-warn"]])
+   [:a.sy-btn.sy-btn--primary {:href "/oauth/device/activate"}
+    [:span.sy-btn-label "Enter the code again"]
+    [:span.sy-btn-glyph (assets/icon :arrow-right)]]
+   (assets/foot (assets/note :shield "Only enter codes from your own devices.") "RFC 8628")])
 
 (defn authorize
   "Device activation page: editable code boxes, or the read-only code to confirm when `::complete?`."
   ([] (authorize nil))
   ([{error :synthigy.oauth.device-code/error
      user-code :synthigy.oauth.device-code/user-code
+     client-name :synthigy.oauth.device-code/client-name
      complete? :synthigy.oauth.device-code/complete?}]
    (let [chars (code-chars user-code)
-         [code text] (when error (get errors error fallback-error))
-         title (if complete? "Confirm device code" "Connect a device")]
+         [code text] (when error (get errors error fallback-error))]
      (assets/document
-      {:title (str title " · Synthigy")
+      {:title (str (if complete? "Confirm device" "Connect a device") " · Synthigy")
        :css "device.css"
-       :status (cond
-                 error [:span.sy-status-item.tone-error (assets/icon :circle-alert) [:span code]]
-                 complete? [:span.sy-status-item (assets/icon :monitor-smartphone) [:span "awaiting confirmation"]]
-                 :else [:span.sy-status-item [:span.sy-key "Enter"] [:span "continue"]])
+       :caption "Device will connect to"
        :scripts ["/oauth/js/device.js"]}
-      [:div.sy-card.sy-card--center
-       [:div.sy-card-head
-        (assets/hero {:glyph :monitor-smartphone :title title}
-                     (assets/voice {:id "voice"}
-                                   (if complete?
-                                     "Check that this code matches the one on your device."
-                                     "Enter the code shown on your device.")
-                                   text))]
-       [:div.sy-card-body
-        (if complete?
-          ;; never post to the page's own URL — a stray ?action= there would win over the pressed button
-          [:form.sy-form {:method "post" :action "/oauth/device/activate" :id "device-form"}
-           [:input {:type "hidden" :name "user_code" :value user-code}]
-           (code-field chars true false)
-           [:div.sy-actions
-            (button :secondary "Cancel" {:name "action" :value "cancel"})
-            (button :primary "Confirm" {:name "action" :value "confirm"})]]
-          ;; never drop :action — a ?user_code= left in the URL would win over the typed code
-          [:form.sy-form {:method "post"
-                          :action "/oauth/device/activate"
-                          :id "device-form"
-                          :data-sy-busy ""}
-           [:input {:type "hidden" :name "user_code" :id "user_code" :value (dashed chars)}]
-           (code-field chars false (contains? code-errors error))
-           (button :primary "Continue" nil)])]
-       [:div.sy-card-foot
-        (if complete?
-          "Didn't start this on your own device? Choose Cancel."
-          "Only enter codes from devices you're signing in yourself, never one someone sent you.")]]))))
+      (cond
+        (= error :no-confirm-session)
+        (expired-card code text)
+
+        complete?
+        [:div.sy-card
+         (assets/head {:eyebrow "Confirm device"
+                       :title "Is this your device?"
+                       :voice-id "voice"
+                       :lead "The code must match the one on its screen."})
+         ;; never post to the page's own URL — a stray ?action= there would win over the pressed button
+         [:form.sy-form {:method "post" :action "/oauth/device/activate" :id "device-form" :data-sy-busy ""}
+          [:input {:type "hidden" :name "user_code" :value user-code}]
+          (code-field chars true false "matches?")
+          (assets/receipt [["App" client-name]])
+          [:div.sy-actions
+           (assets/button {:tone :secondary :label "Not mine"} {:name "action" :value "cancel"})
+           (assets/button {:label "Confirm" :glyph :check} {:name "action" :value "confirm"})]]
+         (assets/foot (assets/note :shield "Didn't start this? Choose Not mine.") "RFC 8628")]
+
+        :else
+        [:div.sy-card
+         (assets/head {:eyebrow "Device sign-in"
+                       :title "Connect a device."
+                       :voice-id "voice"
+                       :lead "Enter the code shown on your device."
+                       :text text})
+         ;; never drop :action — a ?user_code= left in the URL would win over the typed code
+         [:form.sy-form {:method "post"
+                         :action "/oauth/device/activate"
+                         :id "device-form"
+                         :data-sy-busy ""}
+          [:input {:type "hidden" :name "user_code" :id "user_code" :value (dashed chars)}]
+          (code-field chars false (contains? code-errors error)
+                      (or code (str (count chars) " / " code-length)))
+          (assets/button {:label "Continue" :glyph :arrow-right})]
+         (assets/foot (assets/note :shield (or (hints error) "Only codes from a device you're holding."))
+                      "RFC 8628")])))))

@@ -14,10 +14,10 @@
   (:require
    [clojure.string :as str]
    [synthigy.apps.deploy :as deploy]
+   [synthigy.apps.guard :as guard]
    [synthigy.apps.volumes :as volumes]
    [synthigy.dataset :as dataset]
    [synthigy.engine :as engine]
-   [synthigy.iam.access :as access]
    [synthigy.log :as log]
    [synthigy.log.query :as log.query]
    [synthigy.supervisor :as supervisor]))
@@ -25,19 +25,6 @@
 (def max-lines-per-minute 1000)
 
 (def max-line-chars 8192)
-
-(defonce clients (atom {}))
-
-(defn client-of
-  "The client xid of a package, remembered."
-  [package-xid]
-  (when (string? package-xid)
-    (or (@clients package-xid)
-        (when-let [c (get-in (access/with-principal nil
-                               (dataset/get-entity :apps/package {:xid package-xid} {:app [{:selections {:xid nil}}]}))
-                             [:app :xid])]
-          (swap! clients assoc package-xid c)
-          c))))
 
 (defonce budgets (atom {}))
 
@@ -61,8 +48,8 @@
 
 (defn output!
   "Log a batch of an App's output lines, within its budget."
-  [{:keys [package lines dropped seq]}]
-  (when-let [client (client-of package)]
+  [{:keys [app package lines dropped seq]}]
+  (when-let [client (deploy/client-xid-of-key app)]
     (let [[ok lost] (take-budget! client (count lines))
           lost (+ (or lost 0) (if (number? dropped) dropped 0))]
       (doseq [[i {:keys [at stream text]}] (map-indexed vector (take ok lines))]
@@ -82,10 +69,11 @@
 (def kinds {"output" :apps/output "event" :apps/event})
 
 (defn app-logs
-  "An App's output and events, for those who may read the App; newest first."
+  "An App's output and events, for those who may read the client or deploy its App; newest first."
   [{:keys [app kind since until limit]}]
   (when-not (and (string? app) (not (str/blank? app))
-                 (dataset/get-entity :iam/app {:xid app} {:xid nil}))
+                 (or (dataset/get-entity :iam/app {:xid app} {:xid nil})
+                     (some-> (get-in (deploy/client app) [:app :xid]) guard/deployer-of?)))
     (throw (ex-info "No such App, or you may not read it" {:code "APP_NOT_FOUND"})))
   (let [topic (if kind
                 (or (kinds (name kind))

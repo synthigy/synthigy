@@ -44,10 +44,10 @@
   (str "SET TIME ZONE 'UTC'" (when-not jit? "; SET jit = off")))
 
 (defn build-drainer-pool
-  "Dedicated Hikari pool for the plug drainer (POSTGRES_DRAINER_POOL_SIZE, default 2)."
+  "Dedicated two-connection Hikari pool for the plug drainer."
   [{:keys [host port user db password jit?]
     :as data}]
-  (let [size (Integer/parseInt (env :postgres-drainer-pool-size "2"))
+  (let [size 2
         url  (str "jdbc:postgresql://" host \: port \/ db)
         ds   (doto (HikariDataSource.)
                (.setDriverClassName "org.postgresql.Driver")
@@ -122,7 +122,7 @@
                        :db db
                        :password password
                        :user user
-                       :jit? (= "on" (str/lower-case (str (env :postgres-jit "off"))))
+                       :jit? false
                        :max-connections (Integer/parseInt (env :postgres-pool-size "50")))]
     (check-connection-params data)
     data))

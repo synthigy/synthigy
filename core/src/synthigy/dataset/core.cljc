@@ -566,17 +566,12 @@
   [entity1 entity2]
   (let [attrs1 (or (:attributes entity1) [])
         attrs2 (or (:attributes entity2) [])
-        attrs1-by-id (into {} (map (juxt id/extract identity) attrs1))
-        attrs2-by-id (into {} (map (juxt id/extract identity) attrs2))
-        all-attr-uuids (clojure.set/union (set (keys attrs1-by-id))
-                                          (set (keys attrs2-by-id)))
-        ;; entity2 owns its own :active; forcing true here would resurrect
-        ;; soft-deleted fields
-        merged-attrs (vec
-                      (for [attr-uuid all-attr-uuids]
-                        (if-let [attr2 (get attrs2-by-id attr-uuid)]
-                          (assoc attr2 :active (active? attr2))
-                          (assoc (get attrs1-by-id attr-uuid) :active false))))]
+        ids2 (set (map id/extract attrs2))
+        ;; entity2 owns its own :active; forcing true here would resurrect soft-deleted fields
+        merged-attrs (into (mapv #(assoc % :active (active? %)) attrs2)
+                           (comp (remove #(contains? ids2 (id/extract %)))
+                                 (map #(assoc % :active false)))
+                           attrs1)]
     (assoc entity2 :attributes merged-attrs)))
 
 (defn union-guards

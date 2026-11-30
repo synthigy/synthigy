@@ -52,9 +52,9 @@
             :database    (or (env :clickhouse-db) (:database default-config))
             :user        (env :clickhouse-user)
             :password    (env :clickhouse-password)
-            :buffer-size (parse-int-or (env :clickhouse-buffer-size) (:buffer-size default-config))
-            :batch-rows  (parse-int-or (env :clickhouse-batch-rows) (:batch-rows default-config))
-            :batch-ms    (parse-int-or (env :clickhouse-batch-ms) (:batch-ms default-config))
+            :buffer-size (:buffer-size default-config)
+            :batch-rows  (:batch-rows default-config)
+            :batch-ms    (:batch-ms default-config)
             :log-retention-days (parse-int-or (env :clickhouse-log-retention-days) (:log-retention-days default-config))})))
 
 (defn basic-auth-header [user password]

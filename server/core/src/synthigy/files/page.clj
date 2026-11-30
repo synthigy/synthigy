@@ -25,17 +25,15 @@
   (assets/document
    {:title "Sign-in required · Synthigy"
     :css "error.css"
-    :status [:span.sy-status-item {:class "tone-warn"} (assets/icon :lock) [:span "unauthorized"]]}
-   [:div.sy-card.sy-card--wide.sy-card--center
-    [:div.sy-card-head
-     (assets/hero {:tone "tone-warn" :glyph :lock
-                   :title "Sign-in required"
-                   :text "This file is private, or it doesn't exist."}
-                  (assets/code-chip "unauthorized"))]
-    [:div.sy-card-body
-     [:div.sy-prose
-      [:p "Only files in a Public folder open straight in the browser. Open this one from the app that shared it."]]]
-    [:div.sy-card-foot "If you think you should see this file, ask the person who shared it."]]))
+    :caption "File on"}
+   [:div.sy-card.tone-warn
+    (assets/head {:eyebrow "Private file" :title "Sign-in required."
+                  :lead "This file is private, or it doesn't exist."
+                  :tile-glyph :lock :tile-tone :warn})
+    [:div.sy-prose
+     [:p "Only files in a Public folder open straight in the browser. Open this one from the app that shared it."]]
+    (assets/receipt [["Error" "unauthorized" "sy-code tone-warn"]])
+    (assets/foot (assets/note :info "If you think you should see this file, ask the person who shared it."))]))
 
 (defn unauthorized
   "The default bundle's files.html when it has one, else the built-in page, as a 401."
@@ -50,16 +48,13 @@
   (assets/document
    {:title "Link no longer works · Synthigy"
     :css "error.css"
-    :status [:span.sy-status-item {:class "tone-warn"} (assets/icon :lock) [:span "link not found"]]}
-   [:div.sy-card.sy-card--wide.sy-card--center
-    [:div.sy-card-head
-     (assets/hero {:tone "tone-warn" :glyph :lock
-                   :title "This link no longer works"
-                   :text "It expired, was used up or was withdrawn, or it never existed."}
-                  (assets/code-chip "link_not_found"))]
-    [:div.sy-card-body
-     [:div.sy-prose
-      [:p "Ask the person who sent it for a new link."]]]]))
+    :caption "Shared from"}
+   [:div.sy-card.tone-warn
+    (assets/head {:eyebrow "Shared link" :title "This link no longer works."
+                  :lead "It expired, was used up or was withdrawn, or it never existed."
+                  :tile-glyph :lock :tile-tone :warn})
+    (assets/receipt [["Error" "link_not_found" "sy-code tone-warn"]])
+    (assets/foot (assets/note :rotate-ccw "Ask the person who sent it for a new link."))]))
 
 (defn link-gone
   "The default bundle's files.html when it has one, else the built-in page, as a 404."

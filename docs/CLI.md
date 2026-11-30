@@ -64,6 +64,28 @@ Flags:
       --show                   print the merged keys to stderr before running (secrets masked)
 ```
 
+### `synthigy mcp`
+
+Run a stdio MCP server against the connected engine (no Studio needed)
+
+```
+synthigy mcp [flags]
+```
+
+Examples:
+
+```
+  synthigy mcp
+  synthigy mcp --allow-writes
+  synthigy --env .synthigy/prod.env mcp
+```
+
+Flags:
+
+```
+      --allow-writes   Enable data_write, app_deploy and iam_add_client (engine RBAC still applies)
+```
+
 ### `synthigy schema`
 
 The schema snapshot XSQL editor tooling reads
@@ -145,6 +167,39 @@ Examples:
 ```
   synthigy whoami
   synthigy --env .synthigy/customer2.env whoami
+```
+
+### `synthigy xsql`
+
+Work with XSQL documents from the terminal
+
+```
+synthigy xsql
+```
+
+#### `synthigy xsql run`
+
+Parse, compile and run an XSQL document against the connected engine
+
+```
+synthigy xsql run <file.xsql> [--op NAME] [--param NAME=VALUE]... [--json] [flags]
+```
+
+Examples:
+
+```
+  synthigy xsql run xsql/movies.xsql
+  synthigy xsql run xsql/movies.xsql --op top_rated --param limit=10
+  synthigy xsql run - < query.xsql
+```
+
+Flags:
+
+```
+      --dry-run             Compile only (POST /compile): print the wire ops without executing
+      --json                Print each result's data as one JSON value
+      --op string           Run only the operation declared as @NAME
+  -p, --param stringArray   Bind a declaration's ?param: --param limit=10 (repeatable)
 ```
 
 ## Server — run and operate a Synthigy instance here
@@ -448,16 +503,39 @@ Examples:
 
 ```
   synthigy app deploy shop
-  synthigy app deploy dist/shop-v1.4.0.tar --client-id shop-preview --client-name shop-preview
+  synthigy app deploy dist/shop-v1.4.0.tar --app shop-preview --client-id shop-preview
 ```
 
 Flags:
 
 ```
-      --client-id string     Deploy to this OAuth client id instead of the manifest's clientId
-      --client-name string   The name that client must have instead of the manifest's clientName
-      --timeout duration     How long to wait for the package to run (default 10m0s)
-      --version string       Package version (default: git describe --tags --always --dirty)
+      --app string         Deploy to this App instead of the manifest's app
+      --client-id string   Put this OAuth client into the App instead of the manifest's clientId
+      --timeout duration   How long to wait for the clients to run the image (default 10m0s)
+      --version string     Package version (default: git describe --tags --always --dirty)
+```
+
+#### `synthigy app init`
+
+Scaffold apps/<name>.app.json (+ services/<name>/) for one or more new Apps
+
+```
+synthigy app init <name> [more-names...] [--lang go|node|py|php|clj] [flags]
+```
+
+Examples:
+
+```
+  synthigy app init shop --lang node
+  synthigy app init movies-js chat --lang node
+  synthigy app init billing --lang go
+```
+
+Flags:
+
+```
+      --kind string   service (serves HTTP) or worker (default "service")
+      --lang string   image build recipe: go (ko), node, py, php or clj (docker build + save) (default "node")
 ```
 
 #### `synthigy app logs`
@@ -474,11 +552,13 @@ Examples:
   synthigy app logs shop
   synthigy app logs shop --kind event --since 1h
   synthigy app logs shop --since 2026-11-23T10:00:00Z --json
+  synthigy app logs shop --follow
 ```
 
 Flags:
 
 ```
+  -f, --follow         Keep polling and print new rows until Ctrl-C
       --json           One JSON row per line, as the engine keeps it
       --kind string    Only output or event (default: all)
       --limit int      At most this many rows, the newest (max 1000) (default 200)
@@ -492,6 +572,44 @@ List the apps running on this machine
 
 ```
 synthigy app ls
+```
+
+#### `synthigy app operator`
+
+List and manage a client's operators on the connected engine
+
+```
+synthigy app operator
+```
+
+##### `synthigy app operator add`
+
+Add a user to the App's operators (additive)
+
+```
+synthigy app operator add <client-id> <user-name>
+```
+
+Examples:
+
+```
+  synthigy app operator add shop alice
+```
+
+##### `synthigy app operator ls`
+
+List the App's operators
+
+```
+synthigy app operator ls <client-id>
+```
+
+##### `synthigy app operator rm`
+
+Remove a user from the App's operators
+
+```
+synthigy app operator rm <client-id> <user-name>
 ```
 
 #### `synthigy app pack`
@@ -548,6 +666,60 @@ Stop an app and remove its container
 
 ```
 synthigy app stop <name>
+```
+
+#### `synthigy app var`
+
+Set, read and remove an App's variables on the connected engine
+
+```
+synthigy app var
+```
+
+##### `synthigy app var get`
+
+Show one of the App's variables
+
+```
+synthigy app var get <client-id> NAME
+```
+
+##### `synthigy app var ls`
+
+List the App's variables
+
+```
+synthigy app var ls <client-id>
+```
+
+##### `synthigy app var rm`
+
+Delete one of the App's variables
+
+```
+synthigy app var rm <client-id> NAME
+```
+
+##### `synthigy app var set`
+
+Create or replace one of the App's variables
+
+```
+synthigy app var set <client-id> NAME=VALUE [flags]
+```
+
+Examples:
+
+```
+  synthigy app var set shop GREETING=hi
+  synthigy app var set shop API_KEY=... --type sdk --sensitive
+```
+
+Flags:
+
+```
+      --sensitive     Value reads back null for everyone but the engine and the App's service user
+      --type string   environment (container env) or sdk (read over /data) (default "environment")
 ```
 
 ## Common

@@ -1,10 +1,12 @@
 # Apps
 
-An **App** is a program Synthigy runs beside the engine, on the same machine:
-an OCI image, started as a confidential OAuth client of that engine. The
-client is the App's identity; the image is what runs. You write the program,
-describe it in a manifest, and `synthigy app deploy` packs, uploads and starts
-it.
+An **App** is a program Synthigy runs beside the engine, on the same machine.
+The App holds its **images** (OCI images, one per version) and which one is
+**active**; each **client** of the App, a confidential OAuth client of the
+engine, is one running instance of it, with its own credentials, settings,
+hostnames and volumes. One client per App is the usual case; a tenant App runs
+many. You write the program, describe it in a manifest, and
+`synthigy app deploy` packs it, publishes the image and makes it active.
 
 | Kind | Runs | Address |
 |---|---|---|
@@ -21,8 +23,9 @@ Scheduled jobs and RPA are not Apps.
 2. **Once per App:** an admin creates its client
    ([Setting up an App](#setting-up-an-app)).
 3. **In the project:** write `apps/<name>.app.json` ([The manifest](#the-manifest)).
-4. **Every release:** `synthigy app deploy <name>`. It packs, uploads, starts the
-   new version next to the running one, and switches over once it is healthy.
+4. **Every release:** `synthigy app deploy <name>`. It packs, publishes the
+   image, makes it the App's active image, and every client of the App starts
+   it next to the one it runs and switches over once it is healthy.
 5. **Watch it:** `synthigy app logs <client-id>`.
 
 Deploy goes to the engine the project is connected to (`synthigy status`), so
@@ -39,14 +42,22 @@ synthigy iam add-client shop --id shop-app --type confidential --api Synthigy --
 - `--type confidential`: only a confidential client gets a secret, and only it
   can run as an App.
 - `--api Synthigy`: its tokens are accepted by `/data`.
-- `--role "App Program"`: its service user may read its own packages,
-  variables, hostnames and configuration. Add the roles the program needs for
+- `--role "App Program"`: its service user may read its own state, variables,
+  hostnames and configuration. Add the roles the program needs for
   its own data, as for any service user ([ACCESS.md](ACCESS.md)).
 
-The rest is in Studio's **Apps** tool, per App:
+The first `synthigy app deploy` creates the App the manifest names, with you as
+its Owner, and puts the manifest's client in it. The App's **Owner** and **Owner
+Group** (with the **App Developer** role) may change everything about it; admins
+always may. The App's **deployers** (with the **App Deployer** role) publish its
+images, choose the active one, delete images nothing runs, and read the state
+and logs of all its clients; nothing else of the App.
 
-- **Deployers:** people (or a CI client's service user) who may deploy it. They
-  also need the **App Deployer** role. A superuser can always deploy.
+The rest is in Studio's **Apps** tool, per client:
+
+- **Operators:** people (or a CI client's service user) who may restart the
+  client and change its variables and hostnames; they do not choose the image.
+  They also need the **App Deployer** role. `synthigy app operator add|rm|ls`.
 - **Variables:** settings and secrets the program gets at start
   ([What a running App gets](#what-a-running-app-gets)). A sensitive variable
   is readable only by the App itself, and stays sensitive.
@@ -54,8 +65,9 @@ The rest is in Studio's **Apps** tool, per App:
 - **Sandbox type** (admins only): `strict`, the default, or `relaxed`
   ([Sandbox type](#sandbox-type)).
 - **Volumes:** persistent folders, within the volume limit.
-- **Hostnames:** admins add custom domains; the first deploy writes the
-  generated one.
+- **Hostnames:** the client's operators and admins add labels and custom
+  domains; the first deploy writes the generated one. A name another App
+  answers on, or one the engine would not route, is refused when saved.
 
 ## The project
 
@@ -78,8 +90,8 @@ that holds `apps/` and either `.synthigy/` or `.git`.
 
 ```json
 {
+  "app": "shop",
   "clientId": "shop-app",
-  "clientName": "shop",
   "kind": "service",
   "rootDir": "services/shop",
   "buildCommand": "mkdir -p out && docker build --platform linux/amd64 -t shop . && docker save -o out/shop.tar shop",
@@ -91,14 +103,15 @@ that holds `apps/` and either `.synthigy/` or `.git`.
 
 | Field | | |
 |---|---|---|
-| `clientId` | required | the App's client id; deploy finds the client by it |
-| `clientName` | required | that client's name; deploy refuses a client with another name, so a manifest never lands on a client it does not name |
+| `app` | required | the App the image is published to; deploy creates it when no App has that name, with you as its Owner |
+| `clientId` | | a client to put into the App on the first deploy; a client already in another App is refused, never moved. Hostnames are set on the client, not here |
 | `kind` | required | `service` or `worker` |
 | `image` | required | the image archive `buildCommand` leaves, relative to `rootDir`: `docker save`, `podman save` or an OCI layout tar |
 | `rootDir` | | where `buildCommand` runs, relative to the project root; default `.` |
 | `buildCommand` | | run with `sh -c` (Windows: Git Bash or WSL) |
 | `startCommand` | | exec form, e.g. `["/app/server", "--port", "8080"]`; replaces the image's entrypoint and command |
 | `healthCheckPath` | service | must answer 2xx or 3xx before the App counts as started |
+| `signIn` | service | `{"callbackPaths": ["/auth/callback"]}`: the App signs people in. See *Sign-in* below. Without it the App is a backend-only client |
 | `resources` | | `{"memoryMB", "cpuMillicores"}` the App asks for |
 | `volumeMB` | | on a deploy with no volume yet, creates one of this size at `/data` |
 | `description` | | free text |
@@ -147,36 +160,40 @@ once and deploys the `.tar`.
 
 ```
 synthigy app deploy [name | dist/<name>-<version>.tar] [--version V] [--timeout 10m]
-synthigy app deploy dist/shop-1.4.0.tar --client-id shop-preview --client-name shop-preview
+synthigy app deploy dist/shop-1.4.0.tar --app shop-preview --client-id shop-preview
 ```
 
 Without an argument it deploys every manifest in `apps/`.
 
 1. Packs, or takes a `.tar` pack wrote.
-2. Finds the client by `clientId` and checks `clientName`. `--client-id` and
-   `--client-name` send one App's package to another client on the same engine,
-   for a preview.
-3. Compares with what the App already has of this version:
+2. Finds the App named `app`, or creates it with you as Owner. With `clientId`,
+   a client with no App goes into it; a client in another App is refused.
+   `--app` and `--client-id` send it to another App on the same engine, for a
+   preview.
+3. Compares with the App's images of this version:
 
    | The App has | Deploy |
    |---|---|
-   | this version, same image, running | nothing: "already running" |
-   | this version, same image, stopped | starts it again, no upload: a rollback |
-   | this version, another image | uploads it and replaces the old one |
-   | nothing of this version | uploads it |
+   | this version, same image, active and running | nothing: "already running" |
+   | this version, same image | makes it active again, no upload: a rollback |
+   | this version, another image | refused: publish it under a new version |
+   | nothing of this version | uploads the archive and publishes the image |
 
-4. Uploads the archive to Files and writes a new App Package.
-5. The engine starts the new package next to the running one and stops the old
-   one once the new one is healthy. **A package that fails to start leaves the
-   previous one running**, and deploy prints the program's last lines.
-6. Waits until the package runs, fails (exit 1) or is taken over by a later
-   deploy.
+4. Makes the image the App's active image. The engine moves the App's clients
+   to it one after another; each starts it next to what it runs and switches
+   once it is healthy, and the next one starts only after it has stayed up
+   for a minute. **A client that fails keeps the image it ran**; one that
+   crashes in that minute halts the rollout too. Its state says why, and the
+   clients after it wait.
+5. Waits until each client of the App runs it, fails (exit 1) or is switched
+   off. An App with no clients yet just has the image active.
 
 Ctrl-C stops the waiting; the engine carries on. The engine keeps the newest
-10 packages per App. **Rollback** is deploying an older `.tar` again.
+10 images per App, and always the active one and those a client runs.
+**Rollback** is deploying an older version again.
 
-In Studio's Apps tool you can also upload a packed `.tar`, and activate or stop
-a package.
+In Studio's Apps tool you can also upload a packed `.tar` and choose the active
+image.
 
 ## What a running App gets
 
@@ -191,8 +208,10 @@ a package.
 | your variables | the App's variables of type `environment` |
 
 The SDKs read the first three, so an App connects with no configuration
-([SDKS.md](SDKS.md)). Variables of type `sdk` are not in the environment: the App
-reads them over `/data`. A variable change applies at the App's next start.
+([SDKS.md](SDKS.md)). A change to an `environment` variable reaches the App at
+its next start: restart it to apply it (Studio says when a restart is needed).
+Variables of type `sdk` are not in the environment: the App reads them over
+`/data`, so a change is there at its next read.
 
 **The secret** belongs to the engine. When nothing of the App runs, a deploy
 sets a new one, and the old one stops working everywhere. Rotating it
@@ -208,6 +227,14 @@ reached only through the engine's API, with the App's token.
 Renaming the client does not move it. On a machine without the proxy it
 answers on a loopback port only.
 
+**Sign-in** (`signIn` in the manifest): when the image a client runs declares
+it, the engine gives the client the `authorization_code` and `refresh_token`
+grants, and registers `/` and each callback path as Redirect URIs on every
+hostname the client has. A new hostname gets them too. Redirect URIs on other
+origins, and paths you added yourself on the App's hosts, are kept. An image
+without `signIn` changes nothing: grants and Redirect URIs set by hand stay.
+Each callback path starts with one `/`, without spaces or `#`.
+
 **Limits:** 256 MB memory, 500 millicores and 64 processes unless the App's
 limits say more. An ask above the limits fails the deploy.
 
@@ -220,7 +247,7 @@ must stay up for 3 s.
 **Stop:** SIGTERM, then SIGKILL after 10 s.
 
 **Crashes:** the App is restarted in place, after 10 s, doubling to 5 min,
-without end. Its package stays `running`, with the crash in its Last Error
+without end. The client stays `running`, with the crash in its Last Error
 until it is up again.
 
 ## Sandbox type
@@ -252,14 +279,22 @@ synthigy app logs shop-app --since 2026-11-23T10:00:00Z --json
 | `output` | the program's stdout and stderr, at most 100 lines/s |
 | `event` | starts, crashes, restarts, certificates |
 
-Its deployers, admins and the App itself may read them. A failed start's last
-20 lines are also in the package's Last Error.
+Its operators, the App's deployers, admins and the App itself may read them. A failed start's last
+20 lines are also in the client's Last Error.
 
 ## Stopping and removing
 
-- Stop: deactivate the package, or the App's client, in Studio. Activating it
-  again starts it.
-- Remove: `synthigy iam remove-client <id>` stops it, and frees its hostnames.
+- **Stop** a client: switch it off in Studio; switched on, it starts the App's
+  active image again.
+- **Restart** it (Studio, or `{"op": "app-restart", "oauth_client": "<xid>"}`
+  on `/data`): a new container of the image it runs, with its current variables
+  and limits. Its operators may. `app-state` says what it runs, whether a
+  restart is needed, how it last crashed and how full its volumes are.
+- **Hard Reset** it (`app-hard-reset`): stop, empty all its volumes, start
+  again. Only the App's owners and admins.
+- **Remove**: `synthigy iam remove-client <id>` stops it and deletes its state,
+  variables, configuration and hostnames; its volumes are kept 7 days. An App
+  is deleted once it has no clients.
 
 ## Running an image by hand
 
@@ -278,10 +313,15 @@ It gets no client, secret or hostname from an engine.
 
 | You see | Cause |
 |---|---|
-| deploy prints the program's last lines and exits 1 | it crashed or failed its health check; the previous package still runs |
-| `clientName` mismatch | the manifest names another client than the one with that id |
+| deploy prints the program's last lines and exits 1 | it crashed or failed its health check; the client still runs the image it ran |
+| `clientName is gone` | an old manifest: name the App with `app` instead |
+| a client "is in the App …, not …" | the manifest's `clientId` is in another App; deploy never moves a client |
+| creating the App fails | an App you may not change has that name; pick another |
 | a limit refusal | `resources` asks more than the App's limits |
-| a package `running` with a Last Error | a crash being restarted, or a certificate that does not cover a hostname |
+| a client `failed` with restarts and a next try | it crashed; the portal restarts it (10 s, doubling to 5 min) and it is `running` again once it stays up |
+| a client `running` with a Last Error | a certificate that does not cover a hostname |
+| publish refused with `IMAGE_OVER_CAP` | the manifest asks more memory, CPU or volume than a client of the App may use |
+| other clients stay on the old image | a client before them failed on the new one; restart it once fixed, and the rollout goes on |
 | the App gets 401 from the engine | it uses a secret from before a rotation or redeploy: read `SYNTHIGY_CLIENT_SECRET` at start, never copy it |
 
 Error codes: [ERRORS.md](ERRORS.md).

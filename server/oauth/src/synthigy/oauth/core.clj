@@ -636,6 +636,7 @@
       ;; RFC 6749 §4.1.2.1: invalid/missing redirect_uri MUST NOT redirect — render error page
       ("no_redirections"
        "missing_redirect"
+       "redirect_mismatch"
        "redirect_missmatch"
        "missing_response_type"
        "client_not_registered"

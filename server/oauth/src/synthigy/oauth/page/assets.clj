@@ -15,7 +15,8 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [hiccup.util :as hu]
-   [hiccup2.core :refer [html raw]]))
+   [hiccup2.core :refer [html raw]]
+   [synthigy.node :as node]))
 
 (def figurative (hu/raw-string (slurp (io/resource "oauth/svg/figurative.svg"))))
 (def verbal     (hu/raw-string (slurp (io/resource "oauth/svg/verbal.svg"))))
@@ -44,6 +45,13 @@
    :monitor-check  "<path d=\"m9 10 2 2 4-4\"/><rect width=\"20\" height=\"14\" x=\"2\" y=\"3\" rx=\"2\"/><path d=\"M12 17v4\"/><path d=\"M8 21h8\"/>"
    :user-round     "<circle cx=\"12\" cy=\"8\" r=\"5\"/><path d=\"M20 21a8 8 0 0 0-16 0\"/>"
    :check          "<path d=\"M20 6 9 17l-5-5\"/>"
+   :arrow-right    "<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"
+   :lock-open      "<rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 9.9-1\"/>"
+   :x              "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>"
+   :plus           "<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>"
+   :shield         "<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/>"
+   :rotate-ccw     "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/>"
+   :ticket         "<path d=\"M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z\"/><path d=\"M13 5v2\"/><path d=\"M13 17v2\"/><path d=\"M13 11v2\"/>"
    :shield-check   "<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"m9 12 2 2 4-4\"/>"
    :plug-zap       "<path d=\"M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z\"/><path d=\"m2 22 3-3\"/><path d=\"M7.5 13.5 10 11\"/><path d=\"M10.5 16.5 13 14\"/><path d=\"m18 3-4 4h6l-4 4\"/>"
    :log-in         "<path d=\"m10 17 5-5-5-5\"/><path d=\"M15 12H3\"/><path d=\"M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4\"/>"
@@ -63,6 +71,18 @@
 (def tone-icons
   {:error :circle-alert :warn :triangle-alert :info :info :success :circle-check})
 
+(def ^:dynamic *host*
+  "The host the browser reached the engine on, bound per page request."
+  nil)
+
+(def version
+  (or (some-> (io/resource "synthigy/VERSION") slurp str/trim not-empty) "dev"))
+
+(def instance-name
+  (delay
+    (or (some-> @node/hostname (str/split #"\.") first not-empty)
+        "synthigy")))
+
 (defn message
   [tone text]
   [:div {:class (str "sy-msg tone-" (name tone)) :role "alert"}
@@ -70,23 +90,57 @@
    [:span.sy-msg-text (when (string? text) {:title text}) text]])
 
 (defn voice
-  "Fixed-height line under a form title: `sub`, replaced by the message `text` when there is one."
-  [{:keys [id tone]} sub text]
+  "Fixed-height slot under a title: the `lead`, replaced by the message `text` when there is one."
+  [{:keys [id tone]} lead text]
   (let [msg? (if (string? text) (not (str/blank? text)) (some? text))]
     [:div.sy-voice (cond-> {:aria-live "polite"}
                      id (assoc :id id)
                      msg? (assoc :class "has-msg"))
-     [:p.sy-card-sub sub]
+     [:p.sy-lead lead]
      (when msg? (message (or tone :error) text))]))
 
-(defn hero
-  "Centered head of an outcome page: toned icon, title, and a message or any extra content."
-  [{:keys [tone glyph title text]} & more]
-  (into [:div.sy-hero
-         [:div.sy-hero-icon {:class tone} (icon glyph)]
-         [:h1.sy-hero-title title]
-         (when text [:p.sy-hero-text text])]
-        more))
+(defn tile
+  [tone glyph]
+  [:span {:class (str "sy-tile" (when tone (str " tone-" (name tone)))) :aria-hidden "true"} (icon glyph)])
+
+(defn head
+  "Card head: eyebrow, title and voice slot; a status `tile` sits top right without moving them."
+  [{:keys [eyebrow title lead text tone voice-id tile-glyph tile-tone]}]
+  [:div.sy-head
+   (when tile-glyph (tile tile-tone tile-glyph))
+   [:p.sy-eyebrow eyebrow]
+   [:h1.sy-title title]
+   (voice {:id voice-id :tone tone} lead text)])
+
+(defn receipt
+  "Key/value rows; each row is [key value] or [key value class]."
+  [rows]
+  (when-let [rows (seq (remove (comp nil? second) rows))]
+    [:dl.sy-receipt
+     (for [[k v cls] rows]
+       [:div.sy-receipt-row [:dt k] [:dd (when cls {:class cls}) v]])]))
+
+(defn foot
+  "Last line of a card: a note or link on the left, the protocol on the right."
+  [left & [proto]]
+  [:div.sy-foot
+   left
+   (when proto [:span.sy-proto proto])])
+
+(defn note
+  [glyph text]
+  [:span.sy-note (icon glyph) [:span text]])
+
+(defn button
+  "Busy-aware button; the spinner takes the glyph's place, or overlays the label when there is none."
+  [{:keys [tone label glyph class] :or {tone :primary}} & [attrs]]
+  [:button (merge {:type "submit"
+                   :class (str "sy-btn sy-btn--" (name tone) (when class (str " " class)))}
+                  attrs)
+   [:span.sy-btn-label label]
+   (if glyph
+     [:span.sy-btn-glyph (icon glyph) [:span.sy-spin {:aria-hidden "true"}]]
+     [:span.sy-spin {:aria-hidden "true"}])])
 
 (defn code-chip [code]
   [:div.sy-code-chip [:span "Error code"] [:code code]])
@@ -96,9 +150,17 @@
    [:span.sy-lockup-mark figurative]
    [:span.sy-lockup-word verbal]])
 
+(defn instance-line
+  [caption]
+  [:div.sy-instance
+   [:p.sy-instance-cap (or caption "Signing in to")]
+   [:p.sy-instance-row
+    [:span.sy-instance-name @instance-name]
+    [:span.sy-instance-host (str/join " · " (remove str/blank? [*host* version]))]]])
+
 (defn document
-  "Complete OAuth page: brand bar, centered stage holding `body`, status line, starfield."
-  [{:keys [title css chip status scripts]} & body]
+  "Complete OAuth page: the sky, the instance line, the card(s) in `body`, the lockup bottom left."
+  [{:keys [title css caption scripts wide? flare?]} & body]
   (html
    (raw "<!DOCTYPE html>\n")
    [:html {:lang "en"}
@@ -111,19 +173,15 @@
      [:link {:rel "icon" :type "image/png" :href "/oauth/images/favicon.png"}]
      [:link {:rel "preload" :href "/oauth/css/fonts/inter-var.woff2"
              :as "font" :type "font/woff2" :crossorigin "anonymous"}]
+     [:link {:rel "preload" :href "/oauth/css/fonts/jetbrains-mono-latin-var.woff2"
+             :as "font" :type "font/woff2" :crossorigin "anonymous"}]
      [:link {:rel "stylesheet" :href (str "/oauth/css/" css)}]]
-    [:body
+    [:body (cond-> {} flare? (assoc :data-sy-flare ""))
      [:div.sy-shell
-      [:header.sy-bar
-       (lockup)
-       [:span.sy-spacer]
-       (when-not (str/blank? chip)
-         [:span.sy-bar-chip {:title chip} (icon :app-window) [:span chip]])]
-      (into [:main.sy-stage] body)
-      [:footer.sy-status
-       [:span.sy-status-item (icon :lock) [:span {:data-sy-host ""}]]
-       [:span.sy-spacer]
-       status]]
+      (into [:main {:class (str "sy-stage" (when wide? " sy-stage--wide"))}
+             (instance-line caption)]
+            body)]
+     [:div.sy-brand (lockup)]
      [:script {:src "/oauth/js/starfield.js"}]
      [:script {:src "/oauth/js/shell.js"}]
      (for [s scripts] [:script {:src s}])]]))

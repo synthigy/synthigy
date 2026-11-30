@@ -522,7 +522,7 @@
             {:session session :client-id client-id :audience (:audience row)}))))))
 
 (defmethod grant-token "refresh_token"
-  [{:keys [refresh_token scope audience client_id]
+  [{:keys [refresh_token scope audience client_id client_secret]
     cookie-session :idsrv/session
     :as request}]
   (let [token-client-id (token-client refresh_token)]
@@ -558,6 +558,12 @@
               current-refresh-token (first (client-token-values session token-client-id :refresh_token audience))
               grants (set allowed-grants)]
           (cond
+            ;; RFC 6749 §6: a confidential client authenticates its refresh; never burn the token here
+            (and (not= :public (:type client))
+                 (some? (:secret client))
+                 (or (empty? client_secret) (not (hashers/check client_secret (:secret client)))))
+            (token-error 401 "invalid_client" "Client authentication failed")
+
             (not (contains? grants "refresh_token"))
             (do
               (revoke-client-tokens session token-client-id audience)

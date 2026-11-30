@@ -98,7 +98,7 @@
   "document.getElementById('login-page-upload').addEventListener('click', async () => {
      const f = document.getElementById('login-page-zip').files[0];
      const n = (document.getElementById('login-page-name').value || '').trim();
-     if (!f || !n) return;
+     if (!f || !n) { location.href = '/console/custom-pages?error=' + (f ? 'no-name' : 'no-file'); return; }
      const r = await fetch('/console/custom-pages/upload?name=' + encodeURIComponent(n),
                            {method: 'POST', headers: {'Content-Type': 'application/zip'}, body: f})
                      .catch(() => null);

@@ -65,4 +65,4 @@
   ([{:keys [size]}]
    (->RingLogStore (atom clojure.lang.PersistentQueue/EMPTY)
                    (AtomicLong. 0)
-                   (long (or size (signal/env-ring-size))))))
+                   (long (or size signal/default-ring-size)))))

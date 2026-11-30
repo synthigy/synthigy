@@ -58,7 +58,7 @@
     true))
 
 (defn provision-user!
-  "New user + External Identity link for a first-time identity; refuses `email_exists` when the email is owned."
+  "New user + External Identity link for a first-time identity; refuses an owned email or a taken username."
   [provider iss sub claims]
   (let [email    (:email claims)
         username (or email sub)]
@@ -67,6 +67,10 @@
       {:error "email_exists"}
 
       (nil? username)
+      {:error "provision_failed"}
+
+      ;; never sync onto a taken name: it upserts the existing user, and the rollback below deletes it
+      (dataset/get-entity :iam/user {:name username} {:xid nil})
       {:error "provision_failed"}
 
       :else

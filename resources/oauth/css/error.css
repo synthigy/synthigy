@@ -15,20 +15,13 @@
 
 @import url('common.css');
 
-.sy-card-body > * + * {
-  margin-top: 18px;
-}
-
-/* The long explanation sits under the hero, set apart */
-.sy-card-head + .sy-card-body {
-  margin-top: 30px;
-  padding-top: 26px;
-  border-top: 1px solid var(--sy-border-subtle);
+.sy-card > .sy-msg {
+  margin-bottom: -8px;
 }
 
 .sy-dev {
   padding-top: 18px;
-  border-top: 1px solid var(--sy-border-subtle);
+  border-top: 1px solid var(--sy-line-soft);
   font-size: 13px;
   line-height: 1.55;
   color: var(--sy-text);
@@ -41,10 +34,11 @@
 }
 
 .sy-dev-label {
-  margin-bottom: 4px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--sy-text-s);
+  margin-bottom: 6px;
+  font: 400 10px/13px var(--sy-mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--sy-text-m);
   user-select: none;
 }
 
@@ -54,8 +48,8 @@
   max-width: none;
   margin-top: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--sy-border);
-  border-radius: var(--sy-radius);
+  border: 1px solid var(--sy-line);
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.04);
   font: 500 12.5px/1.55 var(--sy-mono);
   color: var(--sy-text-p);
@@ -63,8 +57,4 @@
   overflow-wrap: anywhere;
   user-select: all;
   cursor: text;
-}
-
-.sy-codeblock:hover {
-  border-color: var(--sy-border-strong);
 }

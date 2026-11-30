@@ -1,6 +1,6 @@
 {
   "active" : true,
-  "description" : "Reads its own app's packages, variables, hostnames, volumes and configuration; held by an app's service user.",
+  "description" : "Reads its own App's images and state, its variables, hostnames, volumes and configuration; held by an App's service user.",
   "name" : "App Program",
   "read_entities" : [ {
     "xid" : "1ubBUFuDpcpqxY94TECvMw"
@@ -14,6 +14,8 @@
     "xid" : "VHs8edb4LphZJ8X3DviL8s"
   }, {
     "xid" : "2kBjxvzeLMG4v2bSrTcv3z"
+  }, {
+    "xid" : "9B2aznxH7HJ9HsoKFMV9Go"
   } ],
   "xid" : "QzM4DheVDJC86jBHCTaQCE"
 }

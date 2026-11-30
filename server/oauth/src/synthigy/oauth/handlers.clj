@@ -23,6 +23,8 @@
    [synthigy.oauth.introspect :as introspect]
    [synthigy.oauth.login :as login]
    [synthigy.oauth.onboarding :as onboarding]
+   [clojure.string :as str]
+   [synthigy.oauth.page.assets :as page.assets]
    [synthigy.oauth.page.status :as page.status]
    [synthigy.oauth.token :as token-ns]
    [synthigy.oidc :as oidc]))
@@ -35,6 +37,18 @@
             (update :headers #(merge {"Content-Security-Policy" "frame-ancestors 'none'"}
                                      %
                                      {"X-Frame-Options" "DENY"})))))
+
+(defn wrap-page-host
+  "Bind the host the browser used, for the instance line the OAuth pages render."
+  [handler]
+  (fn [request]
+    (binding [page.assets/*host* (some-> (core/public-origin request) (str/replace #"^[a-z]+://" ""))]
+      (handler request))))
+
+(defn wrap-page
+  "An HTML page: never framed, and it knows the host it was reached on."
+  [handler]
+  (-> handler wrap-page-host wrap-frame-deny))
 
 (def token
   "OAuth 2.0 token endpoint (all grant types), fully wrapped."
@@ -66,6 +80,7 @@
 (def authorize
   "OAuth 2.0 authorization endpoint (PKCE-supported); returns a code immediately (prompt=none) or redirects to login."
   (-> #'oauth/authorization-handler
+      wrap-page-host
       core/wrap-session-read
       core/wrap-basic-authorization
       wrap-keyword-params
@@ -76,7 +91,7 @@
   "OAuth login page handler (GET displays the form, POST authenticates and creates a session)."
   (-> #'login/login-handler
       core/wrap-refuse-cross-origin-post
-      wrap-frame-deny
+      wrap-page
       wrap-keyword-params
       wrap-params
       wrap-cookies))
@@ -84,7 +99,7 @@
 (def logout
   "OAuth logout handler; terminates the session and optionally redirects to post_logout_redirect_uri."
   (-> #'login/logout-handler
-      wrap-frame-deny
+      wrap-page
       core/wrap-session-read
       core/wrap-basic-authorization
       wrap-keyword-params
@@ -94,7 +109,7 @@
 (def oauth-status
   "User-facing terminal status page (/oauth/status, /oauth/device/status) for flows with no client redirect."
   (-> #'page.status/status-handler
-      wrap-frame-deny
+      wrap-page
       wrap-keyword-params
       wrap-params
       wrap-cookies))
@@ -111,7 +126,7 @@
   "OAuth 2.0 Device Activation handler (GET displays the form, POST confirms/cancels)."
   (-> #'device/device-activation-handler
       core/wrap-refuse-cross-origin-post
-      wrap-frame-deny
+      wrap-page
       wrap-keyword-params
       wrap-params
       wrap-cookies))
@@ -187,7 +202,7 @@
 (def claim
   "GET /oauth/claim?token=... — the onboarding claim page."
   (-> #'onboarding/claim-page-handler
-      wrap-frame-deny
+      wrap-page
       wrap-keyword-params
       wrap-params
       wrap-cookies))
@@ -209,7 +224,7 @@
 (def account
   "GET /oauth/account — the caller's own account: JSON, or the account page for a browser."
   (-> #'account/account-handler
-      wrap-frame-deny
+      wrap-page
       account-route))
 
 (def account-profile

@@ -80,18 +80,56 @@ upload the file first. See
 [Linking records to files](FILES.md#linking-records-to-files).
 
 
-### apps_status
+### apps_state
 
-`ENGINE_OWNED`. An App Package's `Status` and `Last Error` are written by the
-engine alone: it sets them while it starts the package and when the start
-succeeds or fails. To deploy, set `Active` and read `Status` back:
+`ENGINE_OWNED`. An App State (`Status`, `Last Error`, `running image`) is
+written by the engine alone, for each client of an App. To run an image, set
+it as its App's `active image`, and read each client's state back:
 
 ```json
-{"op": "stack", "entity": "app_package", "data": {"xid": "…", "active": true}}
+{"op": "stack", "entity": "app", "data": {"xid": "…", "active_image": {"xid": "…"}}}
 ```
 
-`Status` goes `starting`, then `running`, or `failed` with the reason in
-`Last Error`. A failed start leaves the package that was running before.
+Every client of the App moves to it, one after another. `Status` goes
+`starting`, then `running`, or `failed` with the reason in `Last Error`; a
+client that fails keeps the image it ran, and the clients after it wait.
+
+### apps_image
+
+An App's images:
+
+| Code | Refused | Do instead |
+|---|---|---|
+| `IMAGE_VERSION_TAKEN` | A second image of a version the App already has | Publish it under a new version |
+| `IMAGE_OVER_CAP` | Publishing an image whose manifest asks more memory, CPU or volume than a client of its App may use | The message names the client and its limit; ask less, or have an admin raise the limit |
+| `IMAGE_IN_USE` | Deleting the App's active image, or one a client runs | Make another image active first |
+| `DELETE_FORBIDDEN` | Deleting images by a filter | Delete them one at a time, by id |
+
+### apps_ops
+
+`APP_FORBIDDEN`. The App operations on `/data` check who calls them:
+`app-restart` takes the client's operators, the App's owners and admins;
+`app-hard-reset`, which empties the client's volumes, only the App's owners and
+admins. `app-state` answers whoever may read the client's state, and
+`APP_NOT_FOUND` anyone else. `APP_NOT_RUNNING`: a restart of a client that runs
+nothing and whose App has no active image, or a Hard Reset of one whose App has
+no image. `APP_SWITCHED_OFF`: a restart or Hard Reset of a client that is
+switched off; switch it on, which starts it. Each takes the client
+as `oauth_client`: `{"op": "app-restart", "oauth_client": "<xid>"}`.
+
+### apps_app
+
+| Code | Refused | Do instead |
+|---|---|---|
+| `APP_IN_USE` | Deleting an App that still has clients | Move its clients to another App, or delete them, first |
+| `DELETE_FORBIDDEN` | Deleting Apps by a filter | Delete them one at a time, by id |
+
+### apps_client_app
+
+`ROW_FORBIDDEN`. A client goes into an App only when you may change both: the
+client (its owner group, or an admin) and the App (its Owner or Owner Group).
+Taking a client out of an App needs only the client. A new App with no Owner
+and no Owner Group gets its creator as Owner.
 
 ### apps_hostname
 
@@ -101,6 +139,8 @@ An App's hostnames:
 |---|---|---|
 | `HOSTNAME_INVALID` | A `name` that is not one lowercase DNS name: letters, digits, dots and dashes, no scheme, port or path | Send `app.example.com`, not `https://App.example.com/` |
 | `ROW_FORBIDDEN` | Giving a hostname to an App you may not change | Ask someone in the App's owner group, or an admin |
+| `HOSTNAME_REFUSED` | A name the engine would not route: a reserved label, a custom name under the apps domain or the engine's own name, a custom name inside a tenant, a second name for a tenant | The message says which; a label row is `shop`, a custom row a whole domain outside the apps domain |
+| `HOSTNAME_TAKEN` | A name another App answers on, one inside a tenant's names, or a tenant name over another App's | Choose another name |
 
 ### apps_variable
 

@@ -12,8 +12,7 @@
 (ns synthigy.log.store.signal
   "Pure signal helpers every log store shares: field access, where-predicates, time windows, wire rows."
   (:require
-   [clojure.string :as str]
-   [environ.core :refer [env]])
+   [clojure.string :as str])
   (:import
    [java.io PrintWriter StringWriter]
    [java.time Instant]
@@ -21,11 +20,6 @@
    [java.util.regex Pattern]))
 
 (def default-ring-size 10000)
-
-(defn env-ring-size []
-  (or (try (some-> (env :synthigy-log-ring-size) str/trim Integer/parseInt)
-           (catch Throwable _ nil))
-      default-ring-size))
 
 (def promoted-ctx-keys
   [:request-id :user-xid :tenant :ip])

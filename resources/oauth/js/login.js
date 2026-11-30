@@ -29,6 +29,11 @@
         e.preventDefault();
         window.SynthigyPage.message('claim-msg', 'Choose a password.');
         first.focus();
+      } else if (first.value.length < 8) {
+        e.preventDefault();
+        first.setAttribute('aria-invalid', 'true');
+        window.SynthigyPage.message('claim-msg', 'Password must be at least 8 characters.');
+        first.focus();
       } else if (first.value !== confirm.value) {
         e.preventDefault();
         confirm.setAttribute('aria-invalid', 'true');
@@ -36,8 +41,8 @@
         confirm.focus();
       }
     });
-    confirm.addEventListener('input', function () {
-      confirm.removeAttribute('aria-invalid');
+    [first, confirm].forEach(function (input) {
+      input.addEventListener('input', function () { input.removeAttribute('aria-invalid'); });
     });
   }
 })();

@@ -770,7 +770,7 @@
        :mount (not-empty (env :synthigy-vault-mount))
        :jwt-path (not-empty (env :synthigy-vault-jwt-path))
        ;; not-empty, never bare some-> — a cleared key reads as "" and parseLong "" seals the engine
-       :timeout-ms (some-> (not-empty (env :synthigy-vault-timeout-ms)) Long/parseLong)})))
+})))
 
 (defn webhook-config
   "Webhook key-wrap config from env, or nil when not configured."
@@ -778,7 +778,7 @@
   (when-let [url (not-empty (env :synthigy-encryption-webhook-url))]
     {:url url
      :secret (not-empty (env :synthigy-encryption-webhook-secret))
-     :timeout-ms (some-> (not-empty (env :synthigy-encryption-webhook-timeout-ms)) Long/parseLong)}))
+}))
 
 (defn manual-key-configured?
   []

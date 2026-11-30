@@ -14,8 +14,6 @@
   (:require
    [clojure.core.async :as async]
    [clojure.set :as set]
-   [clojure.string :as str]
-   [environ.core :refer [env]]
    [synthigy.log :as log]
    [synthigy.dataset :as dataset]
    [synthigy.dataset.access :as daccess]
@@ -524,18 +522,8 @@
 (declare destroy-event-stream destroy-identity-stream)
 
 (def ^:private stream-max-lifetime-ms
-  "Hard lifetime for one SSE stream; `SYNTHIGY_SERVER_SSE_MAX_LIFETIME_MS` overrides, 0 disables."
-  (let [default 900000
-        raw     (env :synthigy-server-sse-max-lifetime-ms)]
-    (if (nil? raw)
-      default
-      ;; never let a malformed value reach `pos?` — it throws at ns load
-      (or (parse-long (str/trim (str raw)))
-          (do (log/warn {:id ::bad-sse-lifetime
-                         :data {:action :ignored :subject :sse-connection
-                                :value (str raw) :fallback default}}
-                        "SYNTHIGY_SERVER_SSE_MAX_LIFETIME_MS is not a number; using default")
-              default)))))
+  "Hard lifetime for one SSE stream."
+  900000)
 
 (defn create-event-stream
   "Create a new SSE output channel for an identity; with a stream id it also gets a session of its own."

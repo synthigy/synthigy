@@ -16,6 +16,7 @@
    [patcho.patch :as patch]
    [synthigy.apps.deploy :as deploy]
    synthigy.apps.guard
+   synthigy.apps.ops
    [synthigy.apps.output :as output]
    [synthigy.apps.setup :as setup]
    synthigy.files

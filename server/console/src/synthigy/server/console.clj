@@ -230,7 +230,9 @@
           (land (str "rotated=" outcome)))))))
 
 (def login-page-errors
-  {"upload-failed" "The upload did not reach the server — bundles are capped at 8 MB."
+  {"no-file" "Choose a zip bundle first."
+   "no-name" "Give the bundle a name first."
+   "upload-failed""The upload did not reach the server — bundles are capped at 8 MB."
    "verify" "Could not verify that password — nothing was changed."})
 
 (defn login-pages-notice

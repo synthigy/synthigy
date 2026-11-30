@@ -147,7 +147,7 @@
       (throw
        (ex-info
         "Client provided uri doesn't match available redirect URI(s)"
-        {:type "redirect_missmatch"
+        {:type "redirect_mismatch"
          :client-name (:name client)
          :redirect-uri redirect_uri
          :request request}))

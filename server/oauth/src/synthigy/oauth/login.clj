@@ -213,7 +213,8 @@
           {:status 200
            :headers {"Content-Type" "text/html"}
            :body (str (login-html {::state flow-state ::raw-state (:state data)
-                                   ::error (not-empty (str (:error data)))}))})
+                                   ::error (not-empty (str (:error data)))
+                                   ::done (not-empty (str (:done data)))}))})
 
         :post
         (let [resource-owner (core/validate-resource-owner username password)
@@ -349,8 +350,10 @@
                     :audience audience
                     :scope scope
                     :user resource-owner})
-                  (let [redirect (format "/oauth/status?value=success&client=%s&user=%s"
-                                         client (:name resource-owner))]
+                  (let [redirect (str (format "/oauth/status?value=success&client=%s&user=%s"
+                                              client (:name resource-owner))
+                                      "&" (codec/form-encode {:flow "device_code"
+                                                              :user_code (str (:user-code (dc/get-device-code-data device-code)))}))]
                     (if json?
                       (json-body 200 {:ok true :redirect redirect})
                       {:status 302
@@ -481,13 +484,11 @@
                                 (:name logout-client))
 
       :else
-      (do
+      (let [user (some-> session core/get-session-resource-owner :name)]
         (when session (end-session! session))
         (cond-> (if (not-empty post_logout_redirect_uri)
                   {:status 302
                    :headers {"Location" (post-logout-location post_logout_redirect_uri state)
                              "Cache-Control" "no-cache"}}
-                  {:status 200
-                   :headers {"Content-Type" "text/html"}
-                   :body "User logged out!"})
+                  (page.logout/signed-out-page {:client-name (:name logout-client) :user user}))
           clear-cookie (assoc :cookies clear-cookie))))))

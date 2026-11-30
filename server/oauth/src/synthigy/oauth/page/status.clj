@@ -52,42 +52,22 @@
 
 (def guidance
   {:retry   "Start the sign-in again from your application."
-   :support "Contact your administrator or the application's support."})
-
-(defn message-for
-  "Human copy for a status outcome, reason and guidance split by a newline; never
-   blank for an error — falls back to error_description or the raw code."
-  [{:keys [value error error_description user client_name provider flow]}]
-  (cond
-    error
-    (if-let [[kind text] (status-errors error)]
-      (str text "\n" (guidance kind))
-      (if (str/starts-with? error "idp_")
-        (str "The identity provider refused: " (str/replace (subs error 4) "_" " ") ".")
-        (or error_description (str "Authentication error: " error))))
-
-    (and user client_name)
-    [:span [:b client_name] " is now signed in as " [:b user] "."]
-
-    (and (= value "success") (= flow "onboarding_claim"))
-    (if (or (nil? provider) (= provider "password"))
-      "Your password is set. Use it to sign in from now on."
-      (str "Your " provider " account is linked. Use it to sign in from now on."))
-
-    (= value "success")
-    (if provider
-      (str "Your " provider " account is now linked.")
-      "You may now return to your application.")
-
-    (= value "canceled")
-    "You cancelled the authorization.\nYou can close this window."
-
-    :else nil))
+   :support "Contact your administrator or the application's support."
+   :invite  "Ask for a new invitation."})
 
 (defn error-kind
   [error]
   (or (first (status-errors error))
       (when (str/starts-with? (str error) "idp_") :retry)))
+
+(defn error-text
+  "The reason an error code stands for; never blank."
+  [{:keys [error error_description]}]
+  (or (second (status-errors error))
+      (when (str/starts-with? (str error) "idp_")
+        (str "The identity provider refused: " (str/replace (subs error 4) "_" " ") "."))
+      (not-empty error_description)
+      (str "Authentication error: " error)))
 
 (defn outcome
   [{:keys [value error]}]
@@ -97,17 +77,9 @@
     (= value "success") :success
     :else :unknown))
 
-(def outcome-look
-  {:success  {:tone "tone-success" :glyph :check}
-   :canceled {:tone nil :glyph :undo-2}
-   :retry    {:tone "tone-warn" :glyph :triangle-alert}
-   :support  {:tone "tone-error" :glyph :triangle-alert}
-   :unknown  {:tone "tone-info" :glyph :info}})
-
 (def error-glyphs
   "An icon that says what went wrong, by error code."
-  {"cancelled"                :undo-2
-   "expired_code"             :timer-off
+  {"expired_code"             :timer-off
    "device_code_expired"      :timer-off
    "state_invalid"            :timer-off
    "broken_flow"              :unlink
@@ -134,79 +106,107 @@
    "token_invalid"            :plug-zap
    "callback_error"           :plug-zap})
 
-(defn glyph-for
-  [kind {:keys [error user client_name]}]
-  (case kind
-    :success (if (and user client_name) :monitor-check :check)
-    :canceled :undo-2
-    (get error-glyphs error (:glyph (outcome-look kind)))))
-
-(defn title
-  [kind {:keys [flow provider user client_name]}]
-  (case kind
-    :success  (cond
-                (= flow "onboarding_claim") "Account ready"
-                provider "Account linked"
-                (and user client_name) "Device authorized"
-                :else "Signed in")
-    :canceled "Sign-in cancelled"
-    (:retry :support) (case flow
-                        "federated_link" "Linking failed"
-                        ("onboarding" "onboarding_claim") "Setup failed"
-                        "Sign-in failed")
-    "Authorization status"))
-
 (defn provider-label
   [provider]
   (or (some (fn [{:keys [name label]}] (when (= name provider) label))
             (registry/list-providers))
       provider))
 
+(defn device? [{:keys [flow user_code]}]
+  (or (= flow "device_code") (some? user_code)))
+
+(defn onboarding? [{:keys [flow]}]
+  (contains? #{"onboarding" "onboarding_claim"} flow))
+
+(defn view
+  "What the status page shows for `params`: caption, eyebrow, title, lead, tone, tile, receipt rows, foot."
+  [{:keys [error provider user client_name user_code flow] :as params}]
+  (let [kind (outcome params)
+        app ["App" client_name]
+        code-row (fn [tone] ["Error" error (str "sy-code tone-" (name tone))])]
+    (case kind
+      :success
+      (cond
+        (= flow "onboarding_claim")
+        {:caption "Your account on" :eyebrow "Account ready" :title "You're all set."
+         :lead (if (or (nil? provider) (= provider "password"))
+                 "Your password is set. Use it to sign in from now on."
+                 (str "Your " provider " account is linked. Use it to sign in from now on."))
+         :rows [["Account" user] ["Sign in with" (if (or (nil? provider) (= provider "password")) "Password" provider)]]
+         :flare? true}
+
+        provider
+        {:caption "Your account on" :eyebrow "Sign-in methods" :title "Account linked."
+         :lead (str "Your " provider " account is now linked.") :rows [app] :flare? true}
+
+        (device? params)
+        {:caption "Device connected to" :eyebrow "Device connected" :title "You're in."
+         :lead (if client_name
+                 (str "Go back to " client_name " — it's signing in now.")
+                 "Go back to your device — it's signing in now.")
+         :rows [["Device" user_code "sy-code"] app ["Signed in as" user]]
+         :flare? true}
+
+        :else
+        {:caption "Signed in to" :eyebrow "Sign in" :title "Signed in."
+         :lead "You may now return to your application." :rows [app ["Signed in as" user]] :flare? true})
+
+      :canceled
+      (if (device? params)
+        {:caption "Not connected to" :eyebrow "Device refused" :title "Nothing connected."
+         :lead "You refused the device. It has no access to this instance."
+         :rows [["Device" user_code "sy-code"] app ["Outcome" "Refused"]]}
+        {:caption "You were signing in to" :eyebrow "Sign in" :title "Sign-in cancelled."
+         :lead "You cancelled the sign-in." :rows [app]
+         :foot "Nothing was shared with the application. You can close this window."})
+
+      (:retry :support)
+      (let [tone (if (= kind :support) :error :warn)
+            denied? (= error "access_denied")]
+        {:caption (if (onboarding? params) "Your account on" "You were signing in to")
+         :eyebrow (cond denied? "Access denied"
+                        (onboarding? params) "Setup failed"
+                        (= flow "federated_link") "Sign-in methods"
+                        :else "Sign-in error")
+         :title (cond denied? "Access was denied."
+                      (= error "claim_invalid") "This link is used up."
+                      (onboarding? params) "Setup failed."
+                      (= flow "federated_link") "Linking failed."
+                      :else "Sign-in failed.")
+         :lead (if denied? (guidance :support) (error-text params))
+         :tone tone
+         :glyph (get error-glyphs error (if (= tone :error) :circle-alert :triangle-alert))
+         :rows [(when error (code-row tone)) app]
+         :foot-glyph (if denied? :check :rotate-ccw)
+         :foot (cond denied? "You can close this window."
+                     (onboarding? params) (guidance :invite)
+                     :else (guidance kind))})
+
+      {:caption "Signing in to" :eyebrow "Status" :title "Nothing to show."
+       :lead "There is no sign-in result to show." :rows []})))
+
 (defn status
   "Render the status page from a plain params map."
-  [{:keys [value error provider] :as params}]
-  (let [kind (outcome params)
-        {:keys [tone]} (outcome-look kind)
-        glyph (glyph-for kind params)
-        params (cond-> params
+  [{:keys [provider] :as params}]
+  (let [params (cond-> params
                  (and provider (not= provider "password")) (assoc :provider (provider-label provider)))
-        message (message-for params)
-        [reason hint] (if (string? message) (str/split message #"\n" 2) [message])
-        reason (or (not-empty reason)
-                   (case kind
-                     :success "You are signed in."
-                     :canceled "The sign-in was cancelled."
-                     (:retry :support) "The sign-in could not be completed."
-                     "There is no sign-in result to show."))
-        foot (or (when (= kind :canceled)
-                   (if (= (:flow params) "device_code")
-                     "Your device was not connected. You can close this window."
-                     "Nothing was shared with the application. You can close this window."))
-                 (not-empty hint)
-                 (case kind
-                   :retry (guidance :retry)
-                   :support (guidance :support)
-                   "You can close this window."))
-        heading (title kind params)
-        code (cond
-               error error
-               (#{:success :canceled} kind) (name kind)
-               :else (or (not-empty value) "no_status"))]
+        {:keys [caption eyebrow title lead tone glyph rows foot foot-glyph flare?]} (view params)]
     (assets/document
-     {:title (str heading " · Synthigy")
+     {:title (str title " · Synthigy")
       :css "status.css"
-      :chip (:client_name params)
-      :status [:span.sy-status-item {:class tone} (assets/icon glyph) [:span code]]}
-     [:div.sy-card.sy-card--center
-      [:div.sy-card-head
-       (assets/hero {:tone tone :glyph glyph :title heading :text reason}
-                    (when (and error (not= kind :canceled)) (assets/code-chip error)))]
-      [:div.sy-card-foot foot]])))
+      :caption caption
+      :flare? flare?}
+     [:div {:class (str "sy-card" (when tone (str " tone-" (name tone))))}
+      (assets/head {:eyebrow eyebrow :title title :lead lead
+                    :tile-glyph glyph :tile-tone tone})
+      (assets/receipt rows)
+      (assets/foot (assets/note (or foot-glyph :check) (or foot "You can close this window.")))])))
 
 (defn status-params
   [request]
-  (let [{:keys [value error error_description user client provider flow]} (:params request)]
+  (let [{:keys [value error error_description user client provider flow user_code]} (:params request)]
     (cond-> {}
+      user_code (assoc :user_code user_code)
       value (assoc :value value)
       error (assoc :error error)
       error_description (assoc :error_description error_description)

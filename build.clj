@@ -73,7 +73,7 @@
 
 ;; --- modular build: core + one jar per module ------------------------------
 ;; Composed on the classpath instead of fused into a combo uberjar. See
-;; docs/plans/PLAN-MODULAR-JARS.md and PLAN-DISTRIBUTION.md. Always AOT: the
+;; docs/plans/archive/PLAN-MODULAR-JARS.md and PLAN-DISTRIBUTION.md. Always AOT: the
 ;; point is shipping the edge tree as bytecode.
 
 ;; core (base :paths — the engine, see deps.edn) has NOTHING baked in beyond

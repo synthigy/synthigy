@@ -11,11 +11,11 @@
  *   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
  */
 
-// Device code entry: segmented boxes composed into #user_code as XXXX-XXXX,
-// and the busy state on whichever confirm-step action was pressed.
+// Device code entry: segmented boxes composed into #user_code as XXXX-XXXX, counted in the label row.
 (function () {
   var form = document.getElementById('device-form');
   var hidden = document.getElementById('user_code');
+  var slot = document.getElementById('code-slot');
   var boxes = Array.prototype.slice
     .call(document.querySelectorAll('.code-box'))
     .filter(function (b) { return !b.readOnly && !b.disabled; });
@@ -31,6 +31,7 @@
   function assemble() {
     if (!hidden) return;
     var v = code();
+    if (slot) slot.textContent = v.length + ' / ' + boxes.length;
     hidden.value = v.length > 4 ? v.slice(0, 4) + '-' + v.slice(4) : v;
   }
 
@@ -93,29 +94,8 @@
       }
       focusBox(gap);
     });
-    assemble();
     var gap = firstEmpty();
     focusBox(gap < 0 ? 0 : gap);
   }
 
-  var actions = form ? form.querySelectorAll('button[name="action"]') : [];
-  if (actions.length) {
-    var pressed = null;
-    Array.prototype.forEach.call(actions, function (btn) {
-      btn.addEventListener('click', function () { pressed = btn; });
-    });
-    form.addEventListener('submit', function (e) {
-      var btn = e.submitter || pressed;
-      if (!btn || btn.name !== 'action') return;
-      btn.classList.add('is-busy');
-      btn.setAttribute('aria-busy', 'true');
-    });
-    addEventListener('pageshow', function (e) {
-      if (!e.persisted) return;
-      Array.prototype.forEach.call(actions, function (btn) {
-        btn.classList.remove('is-busy');
-        btn.removeAttribute('aria-busy');
-      });
-    });
-  }
 })();

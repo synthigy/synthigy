@@ -111,6 +111,7 @@ that holds `apps/` and either `.synthigy/` or `.git`.
 | `buildCommand` | | run with `sh -c` (Windows: Git Bash or WSL) |
 | `startCommand` | | exec form, e.g. `["/app/server", "--port", "8080"]`; replaces the image's entrypoint and command |
 | `healthCheckPath` | service | must answer 2xx or 3xx before the App counts as started |
+| `landingPath` | service | where a link to the App's domain opens, e.g. `/dashboard`; default `/` |
 | `signIn` | service | `{"callbackPaths": ["/auth/callback"]}`: the App signs people in. See *Sign-in* below. Without it the App is a backend-only client |
 | `resources` | | `{"memoryMB", "cpuMillicores"}` the App asks for |
 | `volumeMB` | | on a deploy with no volume yet, creates one of this size at `/data` |

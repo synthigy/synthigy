@@ -329,6 +329,12 @@
       p
       (throw (ex-info (str "healthCheckPath " (pr-str p) " must be a path starting with /") {})))))
 
+(defn landing-path
+  "Where an App's domain links land: the manifest's landingPath, or / when it has none or a bad one."
+  [manifest]
+  (let [p (manifest-value manifest :landingPath)]
+    (if (and (callback-path? p) (not (re-find #"\\" p))) p "/")))
+
 (defn archive-source
   "A local path the portal can read: the blob itself on local storage, else a spooled copy to delete afterwards."
   [{:keys [file manifest]}]

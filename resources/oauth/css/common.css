@@ -14,25 +14,25 @@
 /* Synthigy OAuth pages: tokens, shell (sky, instance line, lockup), card, form controls, messages. */
 
 @font-face {
-  font-family: 'Inter';
+  font-family: "Inter";
   font-style: normal;
   font-weight: 400 700;
   font-display: optional;
-  src: url('fonts/inter-var.woff2') format('woff2');
+  src: url("fonts/inter-var.woff2") format("woff2");
 }
 
 @font-face {
-  font-family: 'JetBrains Mono';
+  font-family: "JetBrains Mono";
   font-style: normal;
   font-weight: 100 800;
   font-display: optional;
-  src: url('fonts/jetbrains-mono-latin-var.woff2') format('woff2');
+  src: url("fonts/jetbrains-mono-latin-var.woff2") format("woff2");
 }
 
 /* Metric-matched fallbacks: if a font misses its first paint, the text keeps its box. */
 @font-face {
-  font-family: 'Inter Fallback';
-  src: local('Arial'), local('Helvetica Neue'), local('Helvetica');
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Helvetica");
   size-adjust: 107%;
   ascent-override: 90%;
   descent-override: 22.4%;
@@ -40,8 +40,8 @@
 }
 
 @font-face {
-  font-family: 'Mono Fallback';
-  src: local('Menlo'), local('Consolas'), local('Courier New');
+  font-family: "Mono Fallback";
+  src: local("Menlo"), local("Consolas"), local("Courier New");
   size-adjust: 100%;
   ascent-override: 102%;
   descent-override: 30%;
@@ -94,8 +94,11 @@
 
   --sy-star-rgb: 255, 255, 255;
 
-  --sy-font: 'Inter', 'Inter Fallback', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --sy-mono: 'JetBrains Mono', 'Mono Fallback', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sy-font:
+    "Inter", "Inter Fallback", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sy-mono:
+    "JetBrains Mono", "Mono Fallback", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
 
   --sy-radius: 10px;
   --sy-control-h: 48px;
@@ -116,8 +119,16 @@ body {
   font-optical-sizing: auto;
   color: var(--sy-text);
   background:
-    radial-gradient(650px 550px at 31% 44%, rgba(255, 255, 255, 0.06), transparent 70%),
-    radial-gradient(723px 467px at 71% -8%, rgba(255, 255, 255, 0.035), transparent 70%),
+    radial-gradient(
+      650px 550px at 31% 44%,
+      rgba(255, 255, 255, 0.06),
+      transparent 70%
+    ),
+    radial-gradient(
+      723px 467px at 71% -8%,
+      rgba(255, 255, 255, 0.035),
+      transparent 70%
+    ),
     var(--sy-bg);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
@@ -270,12 +281,16 @@ body {
 /* A toned outcome washes the top of the card */
 .sy-card.tone-warn::before,
 .sy-card.tone-error::before {
-  content: '';
+  content: "";
   position: absolute;
   inset: 0 0 auto;
   height: 180px;
   border-radius: 16px 16px 0 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--tone) 8%, transparent), transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--tone) 8%, transparent),
+    transparent
+  );
   pointer-events: none;
 }
 
@@ -329,10 +344,18 @@ body {
   height: 20px;
 }
 
-.tone-error   { --tone: var(--sy-error); }
-.tone-warn    { --tone: var(--sy-warn); }
-.tone-success { --tone: var(--sy-success); }
-.tone-info    { --tone: var(--sy-info); }
+.tone-error {
+  --tone: var(--sy-error);
+}
+.tone-warn {
+  --tone: var(--sy-warn);
+}
+.tone-success {
+  --tone: var(--sy-success);
+}
+.tone-info {
+  --tone: var(--sy-info);
+}
 
 /* ---------------------------------------------------------------- voice */
 
@@ -414,13 +437,23 @@ body {
   overflow-wrap: anywhere;
 }
 
-.sy-msg.tone-warn    { --tone: var(--sy-warn); }
-.sy-msg.tone-info    { --tone: var(--sy-info); }
-.sy-msg.tone-success { --tone: var(--sy-success); }
+.sy-msg.tone-warn {
+  --tone: var(--sy-warn);
+}
+.sy-msg.tone-info {
+  --tone: var(--sy-info);
+}
+.sy-msg.tone-success {
+  --tone: var(--sy-success);
+}
 
 @keyframes sy-fade {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* ----------------------------------------------------------------- form */
@@ -503,14 +536,17 @@ body {
   height: var(--sy-control-h);
   padding: 0 16px;
   font: 400 15px/1 var(--sy-font);
-  font-feature-settings: 'cv05', 'cv08', 'zero';
+  font-feature-settings: "cv05", "cv08", "zero";
   color: var(--sy-text-p);
   caret-color: var(--sy-text-pp);
   background: var(--sy-field);
   border: 1px solid var(--sy-field-line);
   border-radius: var(--sy-radius);
   outline: none;
-  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease,
+    box-shadow 0.12s ease;
 }
 
 .sy-input::placeholder {
@@ -527,11 +563,11 @@ body {
   box-shadow: var(--sy-focus-glow);
 }
 
-.sy-input[aria-invalid='true'] {
+.sy-input[aria-invalid="true"] {
   border-color: var(--sy-error-line);
 }
 
-.sy-input[aria-invalid='true']:focus {
+.sy-input[aria-invalid="true"]:focus {
   border-color: color-mix(in srgb, var(--sy-error) 70%, transparent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--sy-error) 12%, transparent);
 }
@@ -566,7 +602,9 @@ body {
   background: none;
   color: var(--sy-text-m);
   cursor: pointer;
-  transition: color 0.12s ease, background-color 0.12s ease;
+  transition:
+    color 0.12s ease,
+    background-color 0.12s ease;
 }
 
 .sy-input-btn:hover {
@@ -584,9 +622,15 @@ body {
   height: 18px;
 }
 
-.sy-input-btn .when-shown { display: none; }
-.sy-input-btn[aria-pressed='true'] .when-shown { display: block; }
-.sy-input-btn[aria-pressed='true'] .when-hidden { display: none; }
+.sy-input-btn .when-shown {
+  display: none;
+}
+.sy-input-btn[aria-pressed="true"] .when-shown {
+  display: block;
+}
+.sy-input-btn[aria-pressed="true"] .when-hidden {
+  display: none;
+}
 
 /* An input with its button on the same line */
 .sy-inline-field {
@@ -622,8 +666,12 @@ body {
   border-radius: var(--sy-radius);
   cursor: pointer;
   user-select: none;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease,
-    box-shadow 0.12s ease, opacity 0.12s ease;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease,
+    opacity 0.12s ease;
 }
 
 .sy-btn svg {
@@ -635,12 +683,15 @@ body {
 .sy-btn-label {
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.8;
 }
 
 .sy-btn--primary {
   color: #0a0a0c;
   background: linear-gradient(180deg, #ffffff, #d9d9de);
-  box-shadow: 0 0 32px rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.15);
+  box-shadow:
+    0 0 32px rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.15);
 }
 
 .sy-btn--primary:hover {
@@ -677,7 +728,7 @@ body {
 }
 
 .sy-btn[disabled],
-.sy-btn[aria-disabled='true'] {
+.sy-btn[aria-disabled="true"] {
   cursor: default;
   opacity: 0.55;
 }
@@ -739,7 +790,9 @@ body {
 }
 
 @keyframes sy-spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .sy-actions {
@@ -791,7 +844,7 @@ body {
 
 .sy-divider::before,
 .sy-divider::after {
-  content: '';
+  content: "";
   flex: 1;
   height: 1px;
   background: var(--sy-rule);

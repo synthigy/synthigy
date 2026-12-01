@@ -321,6 +321,22 @@ Flags:
       --active   true to activate, false to deactivate (default true)
 ```
 
+### `synthigy join`
+
+Join this box to an upstream Synthigy (one-time; 'up' then owns the link)
+
+```
+synthigy join <url> [flags]
+```
+
+Flags:
+
+```
+      --id string     the portal ID the upstream registered for this box
+      --replace       replace an existing join
+      --type string   the box's role on the upstream: apps, robotics or engine
+```
+
 ### `synthigy logs`
 
 Show this instance's engine process log (boot and crash output)

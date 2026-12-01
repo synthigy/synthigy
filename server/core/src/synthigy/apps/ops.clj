@@ -76,7 +76,8 @@
           _ (when-not c (throw (not-found)))
           entry (try (deploy/portal-app cx) (catch Throwable _ nil))
           running (deploy/image (deploy/running-image c))
-          active (deploy/active-image c)]
+          active (deploy/active-image c)
+          landing (deploy/landing-path (:manifest (or running active)))]
       {:oauth_client cx
        :status (deploy/state-status c)
        :written_on (get-in c [:state :written_on])
@@ -88,7 +89,7 @@
        :active (when active {:image (:xid active) :version (:version active)})
        :restartNeeded (restart-needed c entry running)
        :hosts (vec (for [{:keys [name certificate error]} (:hosts entry)]
-                     (cond-> {:name name :url (deploy/app-url name) :certificate certificate}
+                     (cond-> {:name name :url (deploy/app-url name) :landing_url (str (deploy/app-url name) landing) :certificate certificate}
                        error (assoc :error error))))})))
 
 (defn switched-on! [c]

@@ -3,6 +3,18 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.6.4] — 2026-12-01
+
+### Added
+- **`landingPath` says where an App's domain opens.** A manifest may name the
+  page a link to the App should land on (`landingPath`, default `/`), and
+  `app-state` answers it per host as `landing_url` next to `url`, so a link to
+  the App's domain opens its front page instead of whatever its root serves.
+
+### Changed
+- **The console's bundle is refreshed** (`server/console`): the current
+  `tooling.js` from the web components.
+
 ## [0.6.2] — 2026-11-30
 
 ### Added

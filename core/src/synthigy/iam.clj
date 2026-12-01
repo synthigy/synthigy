@@ -256,7 +256,7 @@
          result
          (let [{n :next.jdbc/update-count}
                (db.sql/execute-one!
-                [(format "delete from \"%s\" p where not exists (select 1 from \"%s\" l where l.%s = p._eid)"
+                [(format "delete from \"%s\" as p where not exists (select 1 from \"%s\" l where l.%s = p._eid)"
                          profile-table link to-field)])]
            (when (pos? (or n 0))
              (log/info {:id ::orphaned-profiles-cleaned

@@ -3,6 +3,15 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.6.6] — 2026-12-01
+
+### Fixed
+- **The orphaned-profile cleanup runs on SQLite.** At boot the engine deletes
+  profiles no user points to any more; its `DELETE` named the table alias
+  without `AS`, which SQLite refuses, so on SQLite the cleanup never ran and
+  stranded profiles stayed. It now parses on both backends, and a test holds
+  that on each.
+
 ## [0.6.4] — 2026-12-01
 
 ### Added

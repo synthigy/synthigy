@@ -65,10 +65,6 @@ boots; the panel lists what is deployed.
 > database is not supported — the older engine does not understand the newer
 > schema. Back up before upgrading, and restore the backup to go back.
 
-The **release channel** is Stable by default. Nightly carries development
-builds; a custom channel is any GitHub repository with the same release
-layout.
-
 The CLI upgrades itself with `synthigy upgrade`, and tells you when a newer
 version exists.
 

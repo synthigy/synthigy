@@ -168,6 +168,34 @@
           (swap! sid-sessions cache/miss sid session)
           session))))
 
+(defonce acting-sessions
+  (atom (cache/lru-cache-factory {} :threshold 4096)))
+
+(defn acting-session
+  "{:id :active :user :client} behind a public `sid`, cached until the session row changes; nil when unknown."
+  [sid]
+  (when (some? sid)
+    (let [hit (cache/lookup @acting-sessions sid ::miss)]
+      (if (not= ::miss hit)
+        hit
+        (let [row (dataset/get-entity (id/entity :oauth/session) {(id/key) sid}
+                                      {:id nil
+                                       :active nil
+                                       :user [{:selections {(id/key) nil}}]
+                                       :client [{:selections {:id nil}}]})
+              acting (when row
+                       {:id (:id row)
+                        :active (boolean (:active row))
+                        :user (get-in row [:user (id/key)])
+                        :client (get-in row [:client :id])})]
+          (when acting (swap! acting-sessions cache/miss sid acting))
+          acting)))))
+
+(defn forget-acting-session!
+  [sid]
+  (when sid (swap! acting-sessions cache/evict sid))
+  nil)
+
 (defn session-context
   [session]
   (:context (session-row session {:context nil})))
@@ -676,7 +704,7 @@
              [:input {:type "hidden" :name (name k) :value (str v)}])
            [:noscript
             [:p "JavaScript is required. Please click the button below."]
-            [:button {:type "submit"} "Continue"]]]
+            [:button {:type "submit"} "Continue"]]] ; tyrell-ignore: <noscript> fallback, the CSP allows no scripts
           [:script (hiccup/raw form-post-script)]]])))
 
 (defn authorization-response
@@ -788,10 +816,11 @@
   (when-let [session-data (get-session session)]
     (let [resource-owner (get-session-resource-owner session)
           {client-id :id} (get-session-client session)]
-      (doseq [p (sort (keys (methods session-kill-hook)))]
-        (session-kill-hook p session))
       (dataset/stack-entity (id/entity :oauth/session)
                             {:id session :active false :finished (java.util.Date.)})
+      (forget-acting-session! (session-sid session))
+      (doseq [p (sort (keys (methods session-kill-hook)))]
+        (session-kill-hook p session))
       (log/info {:id ::session-killed
                  :user-xid (:xid resource-owner)
                  :data {:action :killed
@@ -1015,6 +1044,17 @@
   "Hard cap on any authorized session regardless of activity."
   (util/days 30))
 
+(def console-idle-ttl
+  "Sliding idle window for console access; console-login sessions past it are also ended."
+  (util/hours 1))
+
+(defn console-idle?
+  "True when `session` (a `get-session` map) has seen no activity for `console-idle-ttl`."
+  [{:keys [authorized-at last-seen]}]
+  (if-let [^java.util.Date since (or last-seen authorized-at)]
+    (> (- (util/now) (.getTime since)) console-idle-ttl)
+    true))
+
 (defn clean-sessions
   "Kill never-authorized sessions past `timeout` and authorized ones past the idle/absolute TTLs."
   ([] (clean-sessions (util/minutes 1)))
@@ -1022,19 +1062,23 @@
    (let [cutoff (java.util.Date. (- (util/now) timeout))
          idle-cutoff (java.util.Date. (- (util/now) session-idle-ttl))
          absolute-cutoff (java.util.Date. (- (util/now) session-absolute-ttl))
+         console-cutoff (java.util.Date. (- (util/now) console-idle-ttl))
          candidates (dataset/search-entity
                      (id/entity :oauth/session)
                      {:_and [{:active {:_eq true}}
                              {:_or [{:started {:_is_null true}}
                                     {:started {:_le cutoff}}]}]}
-                     {:id nil :authorized_at nil :last_seen nil})]
-     (doseq [{session :id :keys [authorized_at last_seen]} candidates
+                     {:id nil :authorized_at nil :last_seen nil :context nil})]
+     (doseq [{session :id :keys [authorized_at last_seen context]} candidates
              :let [idle-since (or last_seen authorized_at)
                    reason (cond
                             (nil? authorized_at)
                             :never-authorized
                             (.before ^java.util.Date idle-since idle-cutoff)
                             :idle-expired
+                            (and (= "console" (get context "flow"))
+                                 (.before ^java.util.Date idle-since console-cutoff))
+                            :console-idle-expired
                             (.before ^java.util.Date authorized_at absolute-cutoff)
                             :absolute-expired)]
              :when reason]
@@ -1045,10 +1089,26 @@
 
 (def ^:private client-monitor-sub-key ::client-cache-monitor)
 
+(defn monitor-session-change
+  "Idempotently subscribe to session row changes, evicting the acting-session cache entry of the changed session."
+  []
+  (when-let [session-xid (and (not (contains? (delta/subscriptions) ::acting-session-monitor))
+                              (some-> (id/entity :oauth/session) str))]
+    (delta/subscribe! ::acting-session-monitor
+                      {:entity-xids #{session-xid}}
+                      (fn [env]
+                        (forget-acting-session! (some-> env :delta :data :record-xid str))))))
+
+(defn unmonitor-session-change []
+  (delta/unsubscribe! ::acting-session-monitor)
+  (reset! acting-sessions (cache/lru-cache-factory {} :threshold 4096))
+  nil)
+
 (defn monitor-client-change
   "Idempotently register the App delta subscription that evicts the client cache."
   []
-  (when-let [app-xid (some-> (id/entity :iam/app) str)]
+  (when-let [app-xid (and (not (contains? (delta/subscriptions) client-monitor-sub-key))
+                          (some-> (id/entity :iam/app) str))]
     (delta/subscribe! client-monitor-sub-key
                       {:entity-xids #{app-xid}}
                       (fn [_env]

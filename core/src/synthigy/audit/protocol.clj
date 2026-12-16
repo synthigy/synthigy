@@ -61,7 +61,7 @@
     "Return events grouped by :request, :actor, or :scope.")
 
   (since [this opts]
-    "Return events strictly after a cursor timestamp, oldest-first.")
+    "Return events strictly after a cursor timestamp or a :seq, oldest-first.")
 
   (erase! [this opts]
     "Delete a record's history — its entity rows and relation rows naming it — returning {:entity n :relation n}."))

@@ -13,9 +13,11 @@
   "The SERVICE user a confidential OAuth client authenticates as, linked
    through the OAuth Client `service_user` relation."
   (:require
+   [clojure.core.cache :as cache]
    [clojure.string :as str]
    [synthigy.dataset :as dataset]
-   [synthigy.dataset.id :as id]))
+   [synthigy.dataset.id :as id]
+   [synthigy.iam.access :as access]))
 
 (defn confidential? [{:keys [type]}]
   (boolean (#{:confidential "confidential"} type)))
@@ -31,6 +33,25 @@
   (:service_user
    (dataset/get-entity :iam/app {(id/key) client-key}
                        {:service_user [{:selections (user-selection)}]})))
+
+(def service-user-ttl-ms 30000)
+
+(defonce service-user-cache
+  (atom (cache/ttl-cache-factory {} :ttl service-user-ttl-ms)))
+
+(defn service-user?
+  "True when `user-key` is the service user of an OAuth app."
+  [user-key]
+  (let [hit (cache/lookup @service-user-cache user-key ::miss)]
+    (if (not= ::miss hit)
+      hit
+      (let [v (boolean
+               (access/with-principal nil
+                 (:authorized_client
+                  (dataset/get-entity :iam/user {(id/key) user-key}
+                                      {:authorized_client [{:selections {(id/key) nil}}]}))))]
+        (swap! service-user-cache cache/miss user-key v)
+        v))))
 
 (def service-user-lock (Object.))
 

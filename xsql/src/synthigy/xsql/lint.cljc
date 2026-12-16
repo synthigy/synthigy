@@ -407,6 +407,15 @@
                                         " — pass " them ", make " them " required, or move " them " out of the `or`"))))))))
         (tree-seq :children :children ast)))
 
+(defn collect-optional-in-delete-errors
+  "Refuses an `?name?` parameter in a purge or slice (PARAM_OPTIONAL_IN_DELETE), which compile refuses too."
+  [op ast]
+  (when (compile-impl/delete-ops op)
+    (for [ref (compile-impl/optional-params ast)]
+      (assoc (error-diag ref (str "@" op " can't take optional ?" (:param-name ref) "? (PARAM_OPTIONAL_IN_DELETE): a left-out parameter drops its condition and the "
+                                  op " would act on more than was asked."))
+             :hint "Make it required: ?name:type, without the second ?."))))
+
 (defn lint-aggregate
   "Schema checks for one aggregate: a to-many relation, a field of the right type, a filter over the relation's target."
   [agg-node entity-def ctx]
@@ -1150,6 +1159,13 @@
 
 ;; ── Public entry ────────────────────────────────────────────────────────
 
+(defn with-id-attribute
+  "`schema` with its id key (`xid` unless it says otherwise) as a read-only attribute of every entity."
+  [schema]
+  (let [k (or (:id-key schema) "xid")
+        attr {:type (if (= "euuid" k) "uuid" "string") :read-only true}]
+    (update schema :entities update-vals #(update % :attributes (fn [as] (merge {k attr} as))))))
+
 (defn lint
   "Lint an XSQL source against a schema and root entity into diagnostic maps; `op` adds op-specific rules."
   ([source]
@@ -1157,7 +1173,8 @@
   ([source schema root-entity]
    (lint source schema root-entity nil))
   ([source schema root-entity op]
-   (let [tree     (parser/parse source)
+   (let [schema   (some-> schema with-id-attribute)
+         tree     (parser/parse source)
          root-tok (:root-entity tree)
          root     (or (some-> root-tok :text) root-entity)
          ;; root parens hang off :root-parens, not :children — every collector must also walk them
@@ -1171,7 +1188,8 @@
                                       (when rp (collect-legacy-meta-key-warnings rp))
                                       (collect-aggregate-shape-errors tree)
                                       (collect-optional-in-or-warnings tree)
-                                      (when rp (collect-optional-in-or-warnings rp)))))
+                                      (when rp (collect-optional-in-or-warnings rp))
+                                      (collect-optional-in-delete-errors op tree))))
          root-def (when (and schema root)
                     (get-in schema [:entities root]))
          ctx      {:source source

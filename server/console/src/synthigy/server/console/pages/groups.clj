@@ -21,6 +21,10 @@
   [:users "Users" :user :user
    "Accounts that belong to this group."])
 
+(def clients-link
+  [:administrated-clients "Clients" :oauth_client :box
+   "OAuth clients this group's members may manage and delete."])
+
 (def spec
   {:slug "groups" :entity :user_group :key :iam/user-group :label "Groups" :icon :users
    :table {:query cx/groups-table
@@ -36,4 +40,4 @@
              [:users "Users" :agg :user] [:roles "Roles" :agg :shield]]
    :detail {:fields [[:name   "Name"   :text]
                      [:active "Active" :switch]]
-            :links  [roles-link users-link]}})
+            :links  [roles-link users-link clients-link]}})

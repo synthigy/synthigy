@@ -174,13 +174,17 @@
                 ;; Datastar SSE adapter, built on StreamableResponseBody.
                 dev.data-star.clojure/ring {:mvn/version "1.0.0-RC11"}}}
 
+  ;; The top layer, above an adapter and the console: synthigy.main, every bundle's Main-Class.
+  :server-main
+  {:extra-paths ["server/main/src"]}
+
   ;; =========================================================================
   ;; Development & Testing
   ;; =========================================================================
   ;; Usage: clj -M:engine-postgres:audit-postgres:log-sqlite:server-enso:server-console:dev
 
   :dev
-  {:extra-paths ["dev" "test" "test/resources"]
+  {:extra-paths ["dev" "test" "test/resources" "server/main/src"]
    :extra-deps {nrepl/nrepl {:mvn/version "1.3.0"}
                 dev.synthigy/console {:local/root "server/console"}
                 clj-http/clj-http {:mvn/version "3.13.0"}

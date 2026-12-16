@@ -14,6 +14,7 @@
   (:require
     [buddy.hashers :as hashers]
     [clojure.string :as str]
+    [clojure.walk :as walk]
     [synthigy.log :as log]
     [patcho.lifecycle :as lifecycle]
     [patcho.patch :as patch]
@@ -75,7 +76,19 @@
      :hashed plaintext-count
      :skipped (- total-count plaintext-count)}))
 
-(patch/current-version :synthigy.iam.oauth/model "1.0.5")
+(defn strip-trusted-setting!
+  "Removes the dead \"trusted\" key from every client's settings; returns the number of clients changed."
+  []
+  (let [clients (dataset/search-entity :iam/app nil {(id/key) nil :id nil :settings nil})
+        stale (filter #(contains? (walk/stringify-keys (or (:settings %) {})) "trusted") clients)]
+    (doseq [client stale]
+      (dataset/stack-entity
+        :iam/app
+        {(id/key) (id/extract client)
+         :settings (dissoc (walk/stringify-keys (:settings client)) "trusted")}))
+    (count stale)))
+
+(patch/current-version :synthigy.iam.oauth/model "1.0.6")
 
 (patch/upgrade :synthigy.iam.oauth/model
                "1.0.4"
@@ -166,3 +179,10 @@
                                           :adopted adopted :renamed renamed}
                                          summary)}
                            "OAuth model v1.0.5 upgrade complete")))
+
+(patch/upgrade :synthigy.iam.oauth/model
+               "1.0.6"
+               (let [n (with-principal nil (strip-trusted-setting!))]
+                 (log/info {:id ::upgrade-1-0-6-done
+                            :data {:action :upgraded :subject :oauth-clients :version "1.0.6" :cleared n}}
+                           "OAuth model v1.0.6 upgrade complete: dropped the trusted client setting")))

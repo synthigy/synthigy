@@ -312,6 +312,7 @@
     (device-code/clean-expired-codes)
     (run-janitor!)
     (core/monitor-client-change)
+    (core/monitor-session-change)
     (onboarding/start-deactivation-watcher!)
     (token/watch-client-changes!)
     (log/debug {:id ::maintenance-finish} "OAuth maintenance finish")
@@ -330,6 +331,7 @@
   (send-off maintenance-agent assoc :running false)
   (alter-var-root #'cors/*origin-allowed?* (constantly cors/allow-all))
   (core/evict-clients!)
+  (core/unmonitor-session-change)
   (onboarding/stop-deactivation-watcher!)
   (token/unwatch-client-changes!))
 

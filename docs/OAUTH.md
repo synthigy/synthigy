@@ -17,9 +17,8 @@ Administration → Apps or with `synthigy iam add-client` ([SIGN_IN.md](SIGN_IN.
   **service user**: tokens the client gets with its own credentials run as that
   user, with the roles you give it.
 
-A confidential client can be marked **trusted** (`--trusted`): it skips the
-consent screen, and it may run `/data` requests as its users
-([Acting for a user](#acting-for-a-user)).
+A confidential client may run requests as the users who signed in through it
+([Acting for a user](#acting-for-a-user)); there is no flag to set.
 
 A client lists the **redirect URIs** it may return to, matched exactly. Loopback
 URIs (`http://localhost`, `http://127.0.0.1`) have two exceptions:
@@ -69,15 +68,65 @@ issue tokens for your own services.
 
 ## Acting for a user
 
-A backend that serves users — a BFF, a job runner — can run a `/data` request
-as one of them with `"acting_as": "<user xid>"`, and a `/files` request with the
-header `X-Acting-As: <user xid>` ([FILES.md](FILES.md#http)). The user's own roles
-and row rules then apply, not the backend's. This is allowed only on a token
-issued to a **confidential** client marked **trusted**; anything else is refused
-with `CLIENT_REQUIRED` (no client on the token), `PUBLIC_CLIENT_FORBIDDEN` or
-`NOT_TRUSTED`, and an unknown or deactivated user with `USER_NOT_FOUND` or
-`USER_INACTIVE`. Acting as a user is always per request: the client itself runs
-as its own identity.
+A backend that serves users — a BFF, a job runner — runs a request as one of
+them through that user's **session**. The session id (`sid`) is the whole
+input: it names the user, so there is no separate user id to send. A `/data`
+body carries `"acting_sid": "<sid>"`, a `/files` request the header
+`X-Acting-Session: <sid>`, and a data subscription item `"acting_sid"` too
+([FILES.md](FILES.md#http), [DATA.md](DATA.md)). The session's user's own roles
+and row rules then apply, not the backend's.
+
+Where the `sid` comes from:
+
+- **A login.** The access token the authorization-code exchange returns carries
+  a `sid` claim, and every SDK's login helper hands it back. The user signing in
+  through your client is the consent.
+- **A seeded session**, for a person with no browser login (an example persona,
+  a seed script). A client holding the SUPERUSER role writes an `OAuth Session`
+  row through `/data` and uses the row's `xid` as the `sid`. The row has to look
+  like a finished login, or the engine's session cleanup removes it within a
+  minute:
+
+  | attribute | value |
+  |---|---|
+  | `id` | a random opaque string; never sent anywhere |
+  | `user` | `{"xid": "<the user>"}` |
+  | `client` | `{"xid": "<this client's row>"}`: it must be the acting client |
+  | `active` | `true` |
+  | `started`, `authorized_at` | now |
+  | `context` | `{"flow": "seeded"}` |
+
+  A SUPERUSER client's secret is root, so this is for examples and tests, not a
+  production recipe. IAM Admin can browse sessions but not write them. Every
+  SDK has a `createSession` helper that does this.
+
+What is allowed. Any **confidential** client may act; a public client never
+does. The token must be the client's own `client_credentials` token, not a
+user's login token. The session must exist, be active and have been issued
+through this client. Anything else is refused:
+
+| Code | Meaning |
+|---|---|
+| `CLIENT_REQUIRED` | the token has no client |
+| `CLIENT_NOT_FOUND`, `CLIENT_INACTIVE` | the client is gone or deactivated |
+| `PUBLIC_CLIENT_FORBIDDEN` | the client is not confidential |
+| `USER_TOKEN_FORBIDDEN` | the token is a user's login token |
+| `SESSION_NOT_FOUND`, `SESSION_INACTIVE` | unknown, or logged out, killed or expired |
+| `SESSION_CLIENT_MISMATCH` | the session was issued through another client |
+| `USER_NOT_FOUND`, `USER_INACTIVE` | the session's user is gone or deactivated |
+| `TARGET_FORBIDDEN` | the user holds the root role, or is an App's service user |
+| `RECORD_NOT_READABLE` | a subscription names a record the session's user may not read |
+
+All of them are 403, except `USER_NOT_FOUND` (404).
+
+A killed or expired session stops working at once. Acting counts as activity, so
+a session an App keeps using stays alive; a session ends at the latest 30 days
+after it started. Workers, robots and schedules do not act as people: they run
+as their own service user.
+
+Never take the `sid` from the browser. The backend reads it from its own
+server-side session; a `sid` the browser can choose lets anyone holding another
+user's id act as them.
 
 ## Identity providers
 

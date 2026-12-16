@@ -66,8 +66,7 @@
         key-fn    (key-fn-for opts)
         started   (System/currentTimeMillis)]
     (access/with-principal principal
-      (let [op-map (data/ensure-tree-on-relation op-map)
-            ctx    (data/operation-context {:principal principal} op-map)
+      (let [ctx    (data/operation-context {:principal principal} op-map)
             result (try
                      (let [r (:result (data/execute-operation ctx))]
                        (data/maybe-audit-op! ctx started {:ok true :data r})
@@ -145,14 +144,14 @@
 (defn search-tree
   "Search matching entities + walk `on` relation UP to their ancestors."
   [entity on args selection & {:as opts}]
-  (run {:op "search-tree" :entity (name entity) :on (name on) :args args
+  (run {:op "search-tree" :entity (name entity) :on on :args args
         :selections (selection/normalize selection)}
        opts))
 
 (defn get-tree
   "From `root` entity id, return root + descendants reachable via `on`."
   [entity root on selection & {:as opts}]
-  (run {:op "get-tree" :entity (name entity) :root root :on (name on)
+  (run {:op "get-tree" :entity (name entity) :root root :on on
         :selections (selection/normalize selection)}
        opts))
 
@@ -346,7 +345,7 @@
   [entity on args selection & {:keys [children-key]
                                :or   {children-key :children}
                                :as opts}]
-  (let [records (run {:op "search-tree" :entity (name entity) :on (name on) :args args
+  (let [records (run {:op "search-tree" :entity (name entity) :on on :args args
                       :selections (selection/normalize selection)}
                      opts)]
     (compose-forest records {:on on :children-key children-key})))
@@ -355,7 +354,7 @@
   [entity root on selection & {:keys [children-key]
                                :or   {children-key :children}
                                :as opts}]
-  (let [records (run {:op "get-tree" :entity (name entity) :root root :on (name on)
+  (let [records (run {:op "get-tree" :entity (name entity) :root root :on on
                       :selections (selection/normalize selection)}
                      opts)]
     (compose-tree records {:on on :children-key children-key :root-id root})))

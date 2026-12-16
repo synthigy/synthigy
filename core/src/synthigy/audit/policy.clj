@@ -11,19 +11,18 @@
 
 (ns synthigy.audit.policy
   "Entity/relation opt-in policy and the envelope-to-row flattening every audit provider shares."
-  (:require [clojure.string :as str]
-            [environ.core :refer [env]]
-            [patcho.lifecycle :as lifecycle]
-            [synthigy.dataset.classification :as classification]
-            [synthigy.json :as json]))
+  (:require
+   [patcho.lifecycle :as lifecycle]
+   [synthigy.dataset.classification :as classification]
+   [synthigy.json :as json]))
 
 (defonce audit-policy
   (atom {:audit-all? false :entities #{} :relations #{} :redact {}}))
 
-(defn audit-all-env?
+(defn audit-all?
+  "Whether every entity and relation is audited regardless of the model; tests turn it on."
   []
-  (when-let [v (env :synthigy-audit-all)]
-    (contains? #{"true" "1" "yes"} (str/lower-case (str v)))))
+  false)
 
 (defn audit-policy-snapshot
   "Return the currently-compiled audit policy."
@@ -56,8 +55,12 @@
 
 (defn str-or-nil [v] (when (some? v) (str v)))
 
+(defn row-seq
+  [row]
+  (nth row (- (count row) 2)))
+
 (defn entity-rows
-  "Flatten entity envelopes to [ts tenant record entity attribute value op actor request scope txid seq] rows; `ts-fn` converts the envelope ts."
+  "Flatten entity envelopes to [ts tenant record entity attribute value op actor request scope txid seq via-client] rows; `ts-fn` converts the envelope ts."
   [envelopes ts-fn]
   (into []
         (mapcat
@@ -68,7 +71,8 @@
                      base [(ts-fn (:ts data)) (str-or-nil (:tenant data)) record-xid
                            (str-or-nil (:entity-xid data))]
                      tail [op (str-or-nil (:actor data)) (str-or-nil (:request data))
-                           (str-or-nil (:scope data)) (:txid data) (:seq env)]]
+                           (str-or-nil (:scope data)) (:txid data) (:seq env)
+                           (str-or-nil (:via-client data))]]
                  (if (= op "delete")
                    [(-> base (conj "__delete__" "null") (into tail))]
                    (map (fn [[attr value]] (-> base (conj attr value) (into tail)))
@@ -76,7 +80,7 @@
         envelopes))
 
 (defn relation-rows
-  "Flatten relation envelopes to [ts tenant relation from to op actor request scope txid seq] rows."
+  "Flatten relation envelopes to [ts tenant relation from to op actor request scope txid seq via-client] rows."
   [envelopes ts-fn]
   (into []
         (keep (fn [env]
@@ -86,7 +90,8 @@
                   (when (and from-xid to-xid)
                     [(ts-fn (:ts data)) (str-or-nil (:tenant data)) (str-or-nil (:element env))
                      from-xid to-xid (-> env :delta :type name) (str-or-nil (:actor data))
-                     (str-or-nil (:request data)) (str-or-nil (:scope data)) (:txid data) (:seq env)]))))
+                     (str-or-nil (:request data)) (str-or-nil (:scope data)) (:txid data) (:seq env)
+                     (str-or-nil (:via-client data))]))))
         envelopes))
 
 (defn persistence-enabled?
@@ -129,7 +134,7 @@
                            :when  (and (:xid attr) (classification/redact? attr))]
                        [(str (:xid attr)) (classification/redaction-marker attr)]))]
     (reset! audit-policy
-            {:audit-all? (boolean (audit-all-env?))
+            {:audit-all? (audit-all?)
              :entities  audit-entity-xids
              :relations audit-relation-xids
              :redact    redact})))

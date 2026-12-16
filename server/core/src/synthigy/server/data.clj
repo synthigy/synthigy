@@ -11,7 +11,7 @@
 
 (ns synthigy.server.data
   "Server-agnostic /data endpoint handler — direct dataset operations via JSON,
-   for service-to-service use with acting_as impersonation."
+   for service-to-service use acting through a session (acting_sid)."
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]
@@ -288,12 +288,23 @@
               {:message (str "Operation `" bad "` moved to the /logs endpoint")
                :code "BAD_OP"}))))
 
+(defn acting-sid-violation
+  [acting-sid]
+  (when (and (some? acting-sid) (not (and (string? acting-sid) (not (str/blank? acting-sid)))))
+    {:message "acting_sid must be a session id string" :code "INVALID_ACTING_SID"}))
+
+(defn acting-violation
+  [{:keys [acting_as acting_sid]}]
+  (if (some? acting_as)
+    {:message "acting_as was removed: send the user's session id as acting_sid" :code "ACTING_AS_REMOVED"}
+    (acting-sid-violation acting_sid)))
+
 (defn with-client
   "iam plus a :client delay for `whoami` — forced only by that op, so no other request looks the client up."
   [iam]
   (cond-> iam
     iam (assoc :client (delay (when-let [id (get-in iam [:claims :client_id])]
-                                {:id id :trusted (nil? (auth/impersonation-refusal iam))})))))
+                                {:id id :may_act (nil? (auth/client-refusal iam))})))))
 
 (defn plane-handler
   "Shared Ring handler body for /data and /logs; endpoint gates which ops the
@@ -309,17 +320,26 @@
         (if-not body
           (format-response request 400 {:error {:message "Invalid or missing JSON body"
                                                 :code "INVALID_BODY"}})
-          (let [{:keys [acting_as key_format operations]} body]
+          (let [{:keys [acting_sid key_format operations]} body]
             (if (empty? operations)
               (format-response request 400 {:error {:message "No operations provided"
                                                     :code "NO_OPERATIONS"}})
-            (if-let [violation (endpoint-op-violation endpoint operations)]
+            (if-let [violation (or (acting-violation body) (endpoint-op-violation endpoint operations))]
               (format-response request 400 {:error violation})
               (try
-                (when-let [refusal (and acting_as (auth/impersonation-refusal iam))]
-                  (throw refusal))
-                (format-response request 200 (update (engine/execute body (with-client iam))
-                                                     :results #(wire/results (wire/key-fn key_format) %)))
+                (let [acting-xid (when acting_sid (auth/acting iam acting_sid))]
+                  (when acting-xid
+                    (log/info {:id ::acted-as
+                               :data {:action :acted-as :subject :client
+                                      :client (get-in iam [:claims :client_id])
+                                      :sid acting_sid
+                                      :acting-as acting-xid}}
+                              "Client acted as a user"))
+                  (format-response request 200
+                                   (update (engine/execute (cond-> (dissoc body :acting_as)
+                                                             acting-xid (assoc :acting_as acting-xid))
+                                                           (with-client iam))
+                                           :results #(wire/results (wire/key-fn key_format) %))))
                 (catch clojure.lang.ExceptionInfo e
                   (let [code (:code (ex-data e))
                         status (if (= code "USER_NOT_FOUND") 404 403)]

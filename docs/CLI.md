@@ -252,7 +252,6 @@ Flags:
       --redirect stringArray   allowed redirect URI for authorization_code (repeatable)
       --role stringArray       grant this role to the service user (repeatable, confidential only)
       --secret string          pin the client secret instead of generating one; on an existing client this is the only way to change it
-      --trusted                mark the client trusted: no consent screen, and it may run requests as its users (acting_as)
       --type string            public or confidential (default "public")
 ```
 
@@ -396,6 +395,14 @@ Flags:
       --version string   Release version (e.g. vX.Y.Z) (default "latest")
 ```
 
+### `synthigy releases`
+
+List available Synthigy releases
+
+```
+synthigy releases
+```
+
 ### `synthigy service`
 
 Run this instance as a boot-time service (systemd user unit / launchd agent)
@@ -484,17 +491,9 @@ Flags:
 ```
       --bundle string    Bundle: sqlite | postgres | postgres-clickhouse — write-through to .env; missing and unset opens the wizard
       --force            Re-download every module even if cached (suspected corruption)
-      --jar string       Local jar, or a classpath of module jars, instead of a release download; airgap/custom builds
+      --jar string       Local bundle jar instead of a release download; airgap/custom builds
       --join             Stay attached to this terminal instead of detaching — for process supervisors (systemd Type=simple, launchd, a container's PID 1), which need the process they started to keep running
       --version string   Release version to run (e.g. vX.Y.Z) (default "latest")
-```
-
-### `synthigy versions`
-
-List available Synthigy releases
-
-```
-synthigy versions
 ```
 
 ## App — run apps beside the engine
@@ -800,6 +799,14 @@ Flags:
 ```
       --port string          engine port (default: the first free one from 7887)
       --portal-port string   portal port (default: 0, any free port when it starts)
+```
+
+#### `synthigy env list`
+
+Print the settings this instance has set and where each one comes from
+
+```
+synthigy env list
 ```
 
 ### `synthigy guide`

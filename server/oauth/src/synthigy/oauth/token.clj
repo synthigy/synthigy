@@ -207,7 +207,8 @@
 (defn watch-client-changes!
   "Idempotently subscribe to App updates and deletes, revoking the tokens of clients left gone."
   []
-  (when-let [app-xid (some-> (id/entity :iam/app) str)]
+  (when-let [app-xid (and (not (contains? (delta/subscriptions) ::client-token-watcher))
+                          (some-> (id/entity :iam/app) str))]
     (delta/subscribe! ::client-token-watcher
                       {:entity-xids #{app-xid} :ops #{:update :delete}}
                       (fn [_env] (revoke-gone-client-tokens!)))))
@@ -891,7 +892,7 @@
              (let [{:keys [roles]} (core/get-session-resource-owner session)
                    dataset-roles (dataset/search-entity
                                   :iam/user-role
-                                  {(id/key) {:_in roles}}
+                                  {(id/key) {:_in (or roles [])}}
                                   {:name nil})]
                {:roles (map (comp csk/->snake_case_keyword :name) dataset-roles)})))
 
@@ -902,7 +903,7 @@
              (let [{:keys [groups]} (core/get-session-resource-owner session)
                    dataset-groups (dataset/search-entity
                                    :iam/user-group
-                                   {(id/key) {:_in groups}}
+                                   {(id/key) {:_in (or groups [])}}
                                    {:name nil})]
                {:groups (map (comp csk/->snake_case_keyword :name) dataset-groups)})))
 
@@ -917,15 +918,16 @@
   :token :access_token
   :description "Superuser status"
   :resolve (fn [session]
-             (let [{:keys [roles]} (core/get-session-resource-owner session)]
-               {:super (access/superuser? roles)})))
+             (let [owner (core/get-session-resource-owner session)]
+               {:super (binding [access/*principal* (or owner {})]
+                         (access/superuser? (:roles owner)))})))
 
 (defn scope-roles-xid
   "Resolve the session's roles to user-role entities and emit their XIDs."
   [ctx tokens scope]
   (let [{:keys [roles]} (core/get-session-resource-owner (:session ctx))
         role-xids (->> (dataset/search-entity :iam/user-role
-                                              {(id/key) {:_in roles}}
+                                              {(id/key) {:_in (or roles [])}}
                                               {(id/key) nil})
                        (mapv (id/key)))]
     (-> tokens
@@ -937,7 +939,7 @@
   [ctx tokens scope]
   (let [{:keys [groups]} (core/get-session-resource-owner (:session ctx))
         group-xids (->> (dataset/search-entity :iam/user-group
-                                               {(id/key) {:_in groups}}
+                                               {(id/key) {:_in (or groups [])}}
                                                {(id/key) nil})
                         (mapv (id/key)))]
     (-> tokens

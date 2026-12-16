@@ -72,22 +72,6 @@
                   [topic (root-cause-message error)])))
         @lifecycle/module-errors))
 
-(defn require-each!
-  "Load each namespace, logging failures; answers {ns cause} for those that did not load."
-  [nss]
-  (into {}
-        (keep (fn [n]
-                (try
-                  (require (symbol (str n)))
-                  nil
-                  (catch Throwable t
-                    (log/error! {:id ::namespace-failed
-                                 :msg "Namespace failed to load — starting the rest"
-                                 :data {:action :loading :subject :namespace :namespace (str n)}}
-                                t)
-                    [(str n) (root-cause-message t)]))))
-        nss))
-
 (defn start-each!
   "Start `modules` in order, skipping only those that need a failed one; answers {:failed {topic cause} :skipped {topic blocker}}."
   [modules on-phase]
@@ -123,36 +107,57 @@
      modules)))
 
 (defn start!
-  "Load `:namespaces`, start the dataset, refuse a legacy euuid database, then every module that can start and Dataline; throws naming what did not."
+  "Start the dataset, refuse a legacy euuid database, then every module that can start and Dataline; throws naming what did not."
   ([modules] (start! modules {}))
-  ([modules {:keys [on-phase namespaces] :or {on-phase (fn [_])}}]
+  ([modules {:keys [on-phase] :or {on-phase (fn [_])}}]
    (when-let [dupes (not-empty (duplicate-backends))]
      (throw (ex-info (str "Classpath carries more than one backend module: "
                           (str/join ", " (map (fn [[kind n]] (str n " " kind)) dupes))
                           ". Exactly one engine, one audit, one log-store and one server adapter module belong "
                           "on a classpath — the JVM would silently run whichever comes first.")
                      {:duplicates dupes})))
-   (let [unloaded (require-each! namespaces)]
-     (on-phase "starting :synthigy/dataset")
-     (lifecycle/start! :synthigy/dataset)
-     ;; never let IAM/OAuth setup touch a legacy euuid layout — migrate.xid first
-     (when (= :euuid (id/key))
-       (throw (ex-info (str "Legacy euuid-keyed database detected — Synthigy is "
-                            "xid-native. Run the migration before starting.")
-                       {:legacy true})))
-     (let [{:keys [failed skipped] :as outcome} (start-each! modules on-phase)]
-       (on-phase "starting Dataline")
-       (lifecycle/start! :synthigy/dataline)
-       (when (or (seq unloaded) (seq failed) (seq skipped))
-         (throw (ex-info (str "Did not start: "
-                              (str/join "; " (concat (for [[n cause] unloaded] (str n " — " cause))
-                                                     (for [[m cause] failed] (str m " — " cause))
-                                                     (for [[m blocker] skipped] (str m " — needs " blocker)))))
-                         (assoc outcome :unloaded unloaded))))))))
+   (on-phase "starting :synthigy/dataset")
+   (lifecycle/start! :synthigy/dataset)
+   ;; never let IAM/OAuth setup touch a legacy euuid layout — migrate.xid first
+   (when (= :euuid (id/key))
+     (throw (ex-info (str "Legacy euuid-keyed database detected — Synthigy is "
+                          "xid-native. Run the migration before starting.")
+                     {:legacy true})))
+   (let [{:keys [failed skipped] :as outcome} (start-each! modules on-phase)]
+     (on-phase "starting Dataline")
+     (lifecycle/start! :synthigy/dataline)
+     (when (or (seq failed) (seq skipped))
+       (throw (ex-info (str "Did not start: "
+                            (str/join "; " (concat (for [[m cause] failed] (str m " — " cause))
+                                                   (for [[m blocker] skipped] (str m " — needs " blocker)))))
+                       outcome))))))
+
+(defn start-standalone!
+  "Run `start!` with no portal around: a failure after the first module, the server, is logged and the engine keeps running."
+  [modules]
+  (try
+    (start! modules)
+    (catch Throwable t
+      (when-not (lifecycle/started? (first modules))
+        (throw t))
+      (log/error! {:id ::started-degraded
+                   :msg "Engine is running without the modules that failed to start"
+                   :data {:action :starting :subject :engine}}
+                  t))))
+
+(defn stop-each!
+  "Stop each topic in order; one that throws is logged and the rest still stop."
+  [topics]
+  (doseq [topic topics]
+    (try
+      (lifecycle/stop! topic)
+      (catch Throwable t
+        (log/error! {:id ::module-stop-failed
+                     :msg "Module failed to stop — stopping the others"
+                     :data {:action :stopping :subject :module :module topic}}
+                    t)))))
 
 (defn stop!
-  "Mirror of start!: Dataline, the modules in reverse, then the database and everything on it."
+  "Mirror of start!: Dataline, the modules in reverse, the database and what runs on it, then the log store so its last lines reach disk."
   [modules]
-  (lifecycle/stop! :synthigy/dataline)
-  (doseq [m (reverse modules)] (lifecycle/stop! m))
-  (lifecycle/stop! :synthigy/database))
+  (stop-each! (concat [:synthigy/dataline] (reverse modules) [:synthigy/database :synthigy.log/store])))

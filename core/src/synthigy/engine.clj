@@ -40,6 +40,7 @@
    [synthigy.dataset.sql.template :as template]
    [synthigy.iam.access :as access]
    [synthigy.iam.context :as iam.context]
+   [synthigy.iam.service-user :as service-user]
    [synthigy.xsql.api :as xsql]
    [synthigy.xsql.program :as xsql-program]))
 
@@ -54,14 +55,14 @@
 
 (def ^:private known-args-keys
   "Operators and modifiers valid at the top of an `args` map."
-  #{:_or :_and :_not :_maybe
+  #{:_or :_and :_not
     :_limit :_offset :_order_by :_distinct :_join})
 
 (defn coerce-args
   "Reject typo'd _-keys and badly shaped modifiers at the JSON boundary."
   [args]
   (when (map? args)
-    (dataset/refuse-where! args)
+    (sql-query/refuse-removed-args! args)
     (doseq [[k _] args]
       (when (and (keyword? k)
                  (.startsWith (name k) "_")
@@ -74,7 +75,7 @@
                   :rule "args_modifier"
                   :modifier (name k)
                   :supported (mapv name (sort known-args-keys))}))))
-    (doseq [[k ok? expected] [[:_not map? "a map"] [:_maybe map? "a map"]
+    (doseq [[k ok? expected] [[:_not map? "a map"]
                               [:_or #(and (sequential? %) (every? map? %)) "a list of maps"]
                               [:_and #(and (sequential? %) (every? map? %)) "a list of maps"]
                               [:_limit nat-int? "a non-negative integer"]
@@ -362,48 +363,48 @@
    the real @verb so the normal pipeline runs unchanged."
   ([ctx] (coerce-xsql-op ctx nil))
   ([{:keys [xsql params] :as ctx} {:keys [quiet?]}]
-  (when-not (string? xsql)
-    (throw (ex-info "`xsql` operation requires an :xsql document string"
-                    {:code "BAD_OP" :rule "operation_shape"})))
-  (doseq [k [:entity :selections :args]]
-    (when (some? (get ctx k))
-      (throw (ex-info (str "`xsql` operation derives " (name k)
-                           " from the document — remove the explicit field")
-                      {:code "BAD_OP" :rule "operation_shape" :field k}))))
-  (let [{:keys [decls errors]} (cached-xsql-program xsql)
-        _ (when (seq errors)
-            (let [{:keys [message from to]} (first errors)]
-              ;; warn here, not at the cache-miss site — cached failures must still log
-              (when-not quiet?
-                (log/warn {:id ::xsql-compile-failed
-                           :data {:diagnostic-count (count errors)
-                                  :message message :from from :to to
-                                  :doc-bytes (count xsql)}}
-                          "XSQL document failed to compile"))
-              (throw (ex-info (str "XSQL parse error: " message)
-                              {:code "XSQL_PARSE_ERROR" :diagnostics (vec errors)
-                               :from from :to to}))))
-        ;; never pass nil here — nil params is the shape-only compile: optionals turn into nulls instead of dropping
-        compiled (first (xsql-program/compile-parsed decls (or params {})))]
-    (when (nil? compiled)
-      (throw (ex-info "Empty XSQL operation document"
-                      {:code "XSQL_PARSE_ERROR" :rule "operation_shape"})))
-    (let [base (-> ctx (dissoc :xsql) (assoc :op (:op compiled)))]
-      (cond
-        (:mutate compiled)
-        (let [dv (:data-var compiled)]
-          (assoc base :entity (:entity compiled)
-                      :data   (or (get params (keyword dv)) (get params dv))))
+   (when-not (string? xsql)
+     (throw (ex-info "`xsql` operation requires an :xsql document string"
+                     {:code "BAD_OP" :rule "operation_shape"})))
+   (doseq [k [:entity :selections :args]]
+     (when (some? (get ctx k))
+       (throw (ex-info (str "`xsql` operation derives " (name k)
+                            " from the document — remove the explicit field")
+                       {:code "BAD_OP" :rule "operation_shape" :field k}))))
+   (let [{:keys [decls errors]} (cached-xsql-program xsql)
+         _ (when (seq errors)
+             (let [{:keys [message from to]} (first errors)]
+               ;; warn here, not at the cache-miss site — cached failures must still log
+               (when-not quiet?
+                 (log/warn {:id ::xsql-compile-failed
+                            :data {:diagnostic-count (count errors)
+                                   :message message :from from :to to
+                                   :doc-bytes (count xsql)}}
+                           "XSQL document failed to compile"))
+               (throw (ex-info (str "XSQL parse error: " message)
+                               {:code "XSQL_PARSE_ERROR" :diagnostics (vec errors)
+                                :from from :to to}))))
+         ;; never pass nil here — nil params is the shape-only compile: optionals turn into nulls instead of dropping
+         compiled (first (xsql-program/compile-parsed decls (or params {})))]
+     (when (nil? compiled)
+       (throw (ex-info "Empty XSQL operation document"
+                       {:code "XSQL_PARSE_ERROR" :rule "operation_shape"})))
+     (let [base (-> ctx (dissoc :xsql) (assoc :op (:op compiled)))]
+       (cond
+         (:mutate compiled)
+         (let [dv (:data-var compiled)]
+           (assoc base :entity (:entity compiled)
+                       :data   (or (get params (keyword dv)) (get params dv))))
 
-        (= "sql-template" (:op compiled))
-        (assoc base :template (:sql compiled))
+         (= "sql-template" (:op compiled))
+         (assoc base :template (:sql compiled))
 
-        :else
-        (cond-> (assoc base :entity     (:entity compiled)
-                            :selections (:selections compiled)
-                            :args       (:args compiled))
-          (:on compiled)   (assoc :on (:on compiled))
-          (:root compiled) (assoc :root (:root compiled))))))))
+         :else
+         (cond-> (assoc base :entity     (:entity compiled)
+                             :selections (:selections compiled)
+                             :args       (:args compiled))
+           (:on compiled)   (assoc :on (:on compiled))
+           (:root compiled) (assoc :root (:root compiled))))))))
 
 (defn refuse-fieldless-relations!
   "Throws INVALID_SELECTION when a read selects a relation without fields; a `_join none` relation is a condition and needs none."
@@ -451,9 +452,9 @@
   (when-not on
     (throw (ex-info "search-tree requires :on (relation name)"
                     {:code "MISSING_ON"})))
-  (refuse-fieldless-relations! entity-id (dataset/normalize-selection selection) (keyword on) [])
+  (refuse-fieldless-relations! entity-id (dataset/normalize-selection selection) on [])
   (assoc ctx :result
-         (or (dataset/search-entity-tree entity-id (keyword on) args selection) [])))
+         (or (dataset/search-entity-tree entity-id on args selection) [])))
 
 (defmethod execute-operation "get-tree"
   [{:keys [entity-id on root] selection :selections :as ctx}]
@@ -463,9 +464,9 @@
   (when-not root
     (throw (ex-info "get-tree requires :root (starting entity id)"
                     {:code "MISSING_ROOT"})))
-  (refuse-fieldless-relations! entity-id (dataset/normalize-selection selection) (keyword on) [])
+  (refuse-fieldless-relations! entity-id (dataset/normalize-selection selection) on [])
   (assoc ctx :result
-         (dataset/get-entity-tree entity-id root (keyword on) selection)))
+         (dataset/get-entity-tree entity-id root on selection)))
 
 (defmulti mutate
   "Extensible write hook chain, dispatching on [op entity xid priority]."
@@ -1002,6 +1003,20 @@
                         :version (:name version)
                         :dataset (id/extract (:dataset version))})))
 
+(defn coerce-tree-on
+  "`on` of a tree op as a keyword; anything but a relation name is BAD_ARGS_SHAPE."
+  [op]
+  (if (and (#{"search-tree" "get-tree"} (:op op)) (some? (:on op)))
+    (let [on (:on op)]
+      (cond
+        (or (string? on) (keyword? on) (symbol? on)) (assoc op :on (keyword (name on)))
+        :else (throw (ex-info (str "`on` must be a relation name, got: " (pr-str on))
+                              {:code "BAD_ARGS_SHAPE"
+                               :rule "tree_on"
+                               :op (:op op)
+                               :argument "on"}))))
+    op))
+
 (defn ensure-tree-on-relation
   "Inject the on-relation into :selections if absent, so tree-op consumers can
    rebuild parent->child links; skips XSQL string selections."
@@ -1012,7 +1027,7 @@
       (cond
         (or (nil? sel) (map? sel))
         (cond-> op
-          (not (contains? (or sel {}) k))
+          (nil? (get sel k))
           (assoc-in [:selections k] [{:selections nil}]))
         :else op))
     op))
@@ -1185,6 +1200,8 @@
   (as-> (merge op ctx) ctx
     (if (= "xsql" (:op ctx)) (coerce-xsql-op ctx) ctx)
     (assert-op-shape! ctx)
+    (coerce-tree-on ctx)
+    (ensure-tree-on-relation ctx)
     (if (#{"delete" "release"} (:op ctx))
       (update ctx :data
               (fn [data]
@@ -1330,18 +1347,18 @@
   (when (empty? operations)
     (throw (ex-info "No operations provided" {:code "NO_OPERATIONS"})))
   (mapv (fn [op]
-          (let [op (-> op ensure-tree-on-relation (update :op normalize-op))]
-            (try
+          (try
+            (let [op (-> op coerce-tree-on ensure-tree-on-relation (update :op normalize-op))]
               {:ok true
                :operation (assert-op-shape!
-                           (if (= "xsql" (:op op)) (coerce-xsql-op op) op))}
-              (catch clojure.lang.ExceptionInfo e
+                           (if (= "xsql" (:op op)) (coerce-xsql-op op) op))})
+            (catch clojure.lang.ExceptionInfo e
                 (let [data (enrich-position-error (ex-data e) op)]
                   {:ok false
                    :error (with-doc
                            (merge {:message (ex-message e)
                                    :code    (or (:code data) "OPERATION_ERROR")}
-                                  (error-passthrough data)))})))))
+                                  (error-passthrough data)))}))))
         operations))
 
 (defn resolve-acting-as
@@ -1358,18 +1375,32 @@
       (throw (ex-info "User is inactive"
                       {:code "USER_INACTIVE" :acting-as acting-as}))
 
+      (access/with-principal user-ctx (access/superuser?))
+      (throw (ex-info "Root identities cannot be acted as"
+                      {:code "TARGET_FORBIDDEN" :acting-as acting-as}))
+
+      (service-user/service-user? (id/extract user-ctx))
+      (throw (ex-info "Service users cannot be acted as"
+                      {:code "TARGET_FORBIDDEN" :acting-as acting-as}))
+
       :else
       {:principal user-ctx})))
+
+(defn acting-principal
+  "The acting_as target's principal, stamped with the client that acted."
+  [acting-as auth]
+  (let [{:keys [principal]} (resolve-acting-as acting-as)]
+    {:principal (cond-> principal
+                  (get-in auth [:claims :client_id]) (assoc :via-client (get-in auth [:claims :client_id])))}))
 
 (defn execute
   "Run a /data (or /logs) request body and return {:results [...]}, unshaped; synthigy.wire formats them for a client."
   [{:keys [operations acting_as]} auth]
   (when (empty? operations)
     (throw (ex-info "No operations provided" {:code "NO_OPERATIONS"})))
-  (let [user-ctx (if acting_as (resolve-acting-as acting_as) auth)]
+  (let [user-ctx (if acting_as (acting-principal acting_as auth) auth)]
     (access/with-principal (:principal user-ctx)
-      (let [operations (mapv ensure-tree-on-relation operations)
-            results (execute-operations
+      (let [results (execute-operations
                      {:principal (:principal user-ctx)
                       ;; claims ride from the TOKEN, never the impersonated user
                       :claims (:claims auth)

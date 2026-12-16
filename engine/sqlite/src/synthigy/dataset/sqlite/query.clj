@@ -295,21 +295,22 @@
                         true
                         (some
                          targeting-args?
-                         ((juxt :_and :_or :_maybe) args')))))))
+                         ((juxt :_and :_or) args')))))))
               (targeting-schema? [{:keys [args fields relations]}]
                 (or
                  (targeting-args? args)
                  (some targeting-args? (vals fields))
                  (some targeting-schema? (vals relations))))]
-        (let [targeting? (or (targeting-schema? schema)
-                             (some? (:_limit args))
-                             (some? (:_offset args)))
+        (let [named? (or (targeting-schema? schema)
+                         (some? (:_limit args))
+                         (some? (:_offset args)))
+              found-roots (when named?
+                            (search-entity-roots
+                             connection
+                             (update schema :args dissoc :_distinct)))
+              targeting? (and named? (not= {} found-roots))
               targets (when targeting?
-                        (when-let [found-roots
-                                   (search-entity-roots
-                                    connection
-                                    (update schema :args dissoc :_distinct))]
-                          (not-empty (get found-roots (keyword as)))))]
+                        (not-empty (get found-roots (keyword as))))]
           (cond
             (not-empty targets)
             (let [sql (format
@@ -516,78 +517,65 @@
      (plug/wake-drainer!)
      r))
   ([tx entity-id args selection]
-   (letfn [(targeting-args? [args]
-             (when args
-               (if (vector? args)
-                 (some targeting-args? args)
-                 ;; SLICE IS ALWAYS INNER — never count :_join or other read metadata as a row constraint
-                 (let [args' (dissoc args :_offset :_limit :_join :_order_by :_distinct :_on)
-                       some-constraint? (not-empty (dissoc args' :_and :_or :_maybe))]
-                   (if some-constraint?
-                     true
-                     (some
-                      targeting-args?
-                      ((juxt :_and :_or :_maybe) args')))))))]
-     (let [{:keys [relations entity/table entity/as]
-            :as schema}
-           (selection->schema entity-id selection args)
-           _ (sql-query/refuse-none-slice! schema)
-           _ (sql-query/refuse-column-slice! schema)
-           _ (sql-query/refuse-filter-through-cut! schema :slice)
-           _ (doseq [{:keys [relation] direction :rbac/direction} (vals relations)]
-               (sql-query/relation-accessible? relation direction #{:delete}))
-           _ (sql-query/slice-hooks! schema tx)
-           [where-from from-data] (binding [*operation-rules* #{:update}]
-                                    (search-stack-args (dissoc schema :relations)))
-           ;; never drop a non-empty root WHERE — no subquery means every link of the relation is cut
-           select-from (when (or (targeting-args? args) where-from)
-                         (format "(select _eid from \"%s\" as %s where %s)" table as where-from))
-           queries (reduce-kv
-                    (fn [r k {tt :to/table
-                              tf :to/field
-                              ff :from/field
-                              rt :relation/table
-                              tas :entity/as
-                              args' :args
-                              :as schema'}]
-                      (let [query (str "delete from " \" rt \")
-                            [where-to to-data] (search-stack-args schema')
-                            select-to (when (or (targeting-args? args') where-to)
-                                        (format "(select _eid from \"%s\" as %s where %s)" tt tas where-to))
-                            where (when (or select-to select-from)
-                                    (j-and
-                                     (cond-> []
-                                       select-from (conj (str ff " in " select-from))
-                                       select-to (conj (str tf " in " select-to)))))]
-                        (assoc r k (into
-                                    [(str query (when (not-empty where) "\nwhere ") where)]
-                                    (cond-> []
-                                      select-from (into from-data)
-                                      select-to (into to-data))))))
-                    {}
-                    relations)]
-       (reduce-kv
-        (fn [r k query]
-          (assoc r k
-                 (try
-                   (log/debug {:id :synthigy.dataset.sql/slicing-entity
-                               :data {:entity-id entity-id :query query}}
-                              "Slicing query")
-                   (sql/execute! tx query core/*return-type*)
-                   ;; TODO - Enable this
-                   ; (async/put!
-                   ;   core/client
-                   ;   {:type :entity/slice
-                   ;    :entity entity-id
-                   ;    :args args
-                   ;    :selection selection})
-                   true
-                   (catch Throwable e
-                     (log/error! {:id :synthigy.dataset.sql/slice-failed
-                                  :data {:entity-id entity-id}} e)
-                     false))))
-        {}
-        queries)))))
+   (let [{:keys [relations entity/table entity/as]
+          :as schema}
+         (selection->schema entity-id selection args)
+         _ (sql-query/refuse-none-slice! schema)
+         _ (sql-query/refuse-column-slice! schema)
+         _ (sql-query/refuse-filter-through-cut! schema :slice)
+         _ (doseq [{:keys [relation] direction :rbac/direction} (vals relations)]
+             (sql-query/relation-accessible? relation direction #{:delete}))
+         _ (sql-query/slice-hooks! schema tx)
+         [where-from from-data] (binding [*operation-rules* #{:update}]
+                                  (search-stack-args (dissoc schema :relations)))
+         ;; never drop a non-empty root WHERE — no subquery means every link of the relation is cut
+         select-from (when where-from
+                       (format "(select _eid from \"%s\" as %s where %s)" table as where-from))
+         queries (reduce-kv
+                  (fn [r k {tt :to/table
+                            tf :to/field
+                            ff :from/field
+                            rt :relation/table
+                            tas :entity/as
+                            :as schema'}]
+                    (let [query (str "delete from " \" rt \")
+                          [where-to to-data] (search-stack-args schema')
+                          select-to (when where-to
+                                      (format "(select _eid from \"%s\" as %s where %s)" tt tas where-to))
+                          where (when (or select-to select-from)
+                                  (j-and
+                                   (cond-> []
+                                     select-from (conj (str ff " in " select-from))
+                                     select-to (conj (str tf " in " select-to)))))]
+                      (assoc r k (into
+                                  [(str query (when (not-empty where) "\nwhere ") where)]
+                                  (cond-> []
+                                    select-from (into from-data)
+                                    select-to (into to-data))))))
+                  {}
+                  relations)]
+     (reduce-kv
+      (fn [r k query]
+        (assoc r k
+               (try
+                 (log/debug {:id :synthigy.dataset.sql/slicing-entity
+                             :data {:entity-id entity-id :query query}}
+                            "Slicing query")
+                 (sql/execute! tx query core/*return-type*)
+                 ;; TODO - Enable this
+                 ; (async/put!
+                 ;   core/client
+                 ;   {:type :entity/slice
+                 ;    :entity entity-id
+                 ;    :args args
+                 ;    :selection selection})
+                 true
+                 (catch Throwable e
+                   (log/error! {:id :synthigy.dataset.sql/slice-failed
+                                :data {:entity-id entity-id}} e)
+                   false))))
+      {}
+      queries))))
 
 (extend-type synthigy.db.SQLite
   db/ModelQueryProtocol
@@ -599,6 +587,7 @@
     (write-entity entity-id data true))
   (db/slice-entity
     [_ entity-id args selection]
+    (sql-query/refuse-untargeted! "slice" args selection)
     (binding [sql-query/*fetch-mode* :serial]
       (slice-entity (id/entity entity-id) args selection)))
   (db/get-entity
@@ -619,6 +608,7 @@
       (search-entity-tree (id/entity entity-id) on args selection)))
   (db/purge-entity
     [_ entity-id args selection]
+    (sql-query/refuse-untargeted! "purge" args selection)
     (binding [sql-query/*fetch-mode* :serial]
       (purge-entity (id/entity entity-id) args selection)))
   (db/delete-entity

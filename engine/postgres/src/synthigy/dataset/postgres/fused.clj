@@ -93,37 +93,32 @@
                        (when (seq rls-sql) (str " and (" rls-sql ")")))
         child-obj  (str "json_build_object(" (str/join ", " (field-entries rel ex)) ")")
         lat (gen "lat")
-        [ords ord-data] (reduce (fn [[os ps] [f d]]
-                                  (let [dir (if (= :desc d) "desc nulls last" "asc nulls first")]
-                                    (if-let [spec (get-in rel [:ops (keyword (name f))])]
-                                      (let [[sql sps] (q/op-order-sql spec ex)] [(conj os [sql dir]) (into ps sps)])
-                                      [(conj os [(str ex "." (qi f)) dir]) ps])))
+        [ords ord-data] (reduce (fn [[os ps] [sql d tps]]
+                                  [(conj os [sql (if (= :desc d) "desc nulls last" "asc nulls first")]) (into ps tps)])
                                 [[] []]
-                                (order-by-pairs (:_order_by rel-args)))
+                                (q/order-terms (assoc rel :entity/as ex) (:_order_by rel-args)))
         limit (:_limit rel-args)
         offset (long (or (:_offset rel-args) 0))
         windowed? (or limit (pos? offset))
         ords (cond-> ords windowed? (conj [(str ex "._eid") "asc"]))
         ord-cols (map-indexed (fn [i [e d]] [(str "__od" i) e d]) ords)
-        rn-over (if (seq ords)
-                  (str "order by " (str/join "," (map (fn [[e d]] (str e " " d)) ords)))
-                  "")
-        inner (str "select " child-obj " as __v"
-                   (apply str (for [[a e _] ord-cols] (str ", " e " as " a)))
-                   (when windowed? (str ", row_number() over (" rn-over ") as __rn"))
-                   " from " child-source " where " correlate)
+        ord-select (apply str (for [[a e _] ord-cols] (str ", " e " as " a)))
+        inner (if windowed?
+                (str "select " child-obj " as __v" (apply str (for [[a] ord-cols] (str ", " a)))
+                     " from (select " ex ".*" ord-select
+                     " from " child-source " where " correlate
+                     " order by " (str/join "," (map (fn [[a _ d]] (str a " " d)) ord-cols))
+                     (when limit (str " limit " (long limit)))
+                     (when (pos? offset) (str " offset " offset))
+                     ") " ex)
+                (str "select " child-obj " as __v" ord-select " from " child-source " where " correlate))
         agg-by (if (seq ord-cols)
                  (str " order by " (str/join "," (map (fn [[a _ d]] (str cx "." a " " d)) ord-cols)))
                  "")
-        filt (when windowed?
-               (str " filter (where " cx ".__rn > " offset
-                    (when limit (str " and " cx ".__rn <= " (+ offset (long limit))))
-                    ")"))
-        outer (str "select coalesce(json_agg(" cx ".__v" agg-by ")" filt
-                   ", '[]'::json) as __rows from (" inner ") " cx)]
+        outer (str "select coalesce(json_agg(" cx ".__v" agg-by "), '[]'::json) as __rows from (" inner ") " cx)]
     {:lateral (str "left join lateral (" outer ") " lat " on true")
      :json-pair (str (lit k) ", " lat ".__rows")
-     :params (vec (concat ord-data (when windowed? ord-data) filter-data ie-data rls-data))}))
+     :params (vec (concat ord-data filter-data ie-data rls-data))}))
 
 (defn emit-one-relation
   "A :one relation as a LIMIT 1 LATERAL."

@@ -6,7 +6,7 @@ shapes cover nearly every application:
 | Your app | Client | Flow | Who calls `/data` |
 |---|---|---|---|
 | Browser app (SPA) | public | authorization code + PKCE, in the browser | the browser, with the user's token |
-| Server with a browser front (BFF) | confidential | authorization code + PKCE, on the server | the server: as itself, or as the user with `acting_as` |
+| Server with a browser front (BFF) | confidential | authorization code + PKCE, on the server | the server: as itself, or as the user with `acting_sid` |
 
 Both start with a registered client and a redirect URI. The flows and
 lifetimes behind them are in [OAUTH.md](OAUTH.md).
@@ -26,7 +26,7 @@ A backend:
 synthigy iam add-client "My BFF" --id my-bff --type confidential \
   --grant client_credentials --grant authorization_code \
   --redirect http://localhost:5174/auth/callback \
-  --api Synthigy --role "Dataset Explorer" --trusted
+  --api Synthigy --role "Dataset Explorer"
 ```
 
 Add `--local` to go through the portal of the instance on this machine instead
@@ -43,8 +43,8 @@ of a connected server. Things that bite first-timers:
   that `/data` refuses.
 - **A backend needs both grants:** `client_credentials` to call `/data` as
   itself, `authorization_code` to sign users in.
-- **`--trusted`** lets the backend run requests as its users (`acting_as`)
-  and skips the consent screen.
+- **A confidential client can act for its users** with their session id; no
+  flag is needed ([OAUTH.md](OAUTH.md#acting-for-a-user)).
 - **The secret prints once.** Only a hash is stored. `--secret` on the
   existing client sets a new one.
 
@@ -114,17 +114,17 @@ setCookie(res, sid)
 redirect(returnTo)
 
 // Every call afterwards runs as the user
-await synthigy.search('movie', args, selection, { actingAs: session.user.xid })
+await synthigy.search('movie', args, selection, { actingSession: session.user.sid })
 ```
 
 Python, Go, Clojure and PHP have the same `login.start` / `login.complete`
 pair; each SDK's README shows it in its language ([SDKS.md](SDKS.md)).
 
-`user.xid` comes out of the id_token, so no lookup is needed. Passing it as
-`acting_as` makes the user's own roles and row rules apply, not the backend's
-([OAUTH.md](OAUTH.md#acting-for-a-user)). Never let the browser choose that
-value: the backend resolves the user from its own session. A call without
-`acting_as` runs as the backend's service user.
+`user.sid` is the login session's id, read from the access token, so no lookup
+is needed. Passing it as `acting_sid` makes the user's own roles and row rules
+apply, not the backend's ([OAUTH.md](OAUTH.md#acting-for-a-user)). Never let the
+browser choose that value: the backend reads it from its own session. A call
+without `acting_sid` runs as the backend's service user.
 
 When the browser reaches Synthigy at a different URL than your server does
 (containers, proxies), pass that URL as `publicEndpoint` to `login.start`.

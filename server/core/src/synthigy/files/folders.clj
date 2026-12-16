@@ -20,7 +20,8 @@
    [synthigy.dataset.sql.query :as query]
    [synthigy.files.guard :as guard]
    [synthigy.files.model :as model]
-   [synthigy.iam.access :as access]))
+   [synthigy.iam.access :as access]
+   [synthigy.log :as log]))
 
 (defn root [] (id/data :files/root-folder))
 
@@ -147,9 +148,9 @@
     (into {} (map (juxt :xid identity)) (concat own above))))
 
 (defn chain
-  "The folder at `path` and every folder above it, by xid, in one read: what `served` walks."
+  "The folder at `path` and every folder above it, root included, by xid, in one read: what `served` walks."
   [path]
-  (into {} (map (juxt :xid identity)) (engine-where {(path-field) {:_in (vec (prefixes path))}})))
+  (into {} (map (juxt :xid identity)) (engine-where {(path-field) {:_in (into ["/"] (prefixes path))}})))
 
 (defn folder [xid]
   (when-let [row (dataset/get-entity :files/folder {(id/key) xid} {(id/key) nil (name-field) nil})]
@@ -347,15 +348,32 @@
                {:read {:users [] :groups []} :write {:users [] :groups []} :delete {:users [] :groups []}}
                fields)))
 
+(defn unknown-grantee
+  "The first [kind xid] among `users` and `groups` that does not exist, or nil."
+  [users groups]
+  (let [known (fn [entity xs] (guard/as-module #(guard/readable-xids entity (map str xs))))
+        seen-u (known :iam/user users)
+        seen-g (known :iam/user-group groups)]
+    (or (some (fn [x] (when-not (seen-u (str x)) [:user x])) users)
+        (some (fn [x] (when-not (seen-g (str x)) [:group x])) groups))))
+
 (defn share!
   "Add (`add?`) or remove `users` and `groups` on folder `xid`'s `access` list; writers of the folder may."
   [xid {:keys [access users groups]} add?]
   (let [a (accesses (some-> access name))
-        fields (model/acl-fields)]
+        fields (model/acl-fields)
+        unknown (delay (when add? (unknown-grantee users groups)))]
     (cond
       (not (visible? xid)) (problem 404 "FOLDER_NOT_FOUND" "No such folder")
       (nil? a) (problem 400 "INVALID_ACCESS" "access is read, write or delete")
       (not (writable? xid)) (problem 403 "FORBIDDEN" "You may not share this folder")
+      @unknown
+      (let [[kind x] @unknown]
+        (log/warn {:id ::unknown-grantee
+                   :user-xid (log/current-principal-xid)
+                   :data {:action :refused :subject :folder-share :folder xid :kind kind :grantee (str x)}}
+                  "Share refused: unknown grantee")
+        (problem 400 "UNKNOWN_GRANTEE" (str "No such " (name kind) ": " x)))
       :else
       (let [current (access-lists xid)
             change (fn [kind given]

@@ -35,26 +35,16 @@
   (let [k (some-> s str/lower-case keyword)]
     (when (valid-levels k) k)))
 
-(defn env-root-level []
-  (or (parse-level (env :synthigy-log-level)) :info))
-
 (defn supervised?
   "True when SYNTHIGY_SUPERVISED=1; stdout is then the JSON-RPC channel and logs go to stderr."
   []
   (= "1" (env :synthigy-supervised)))
 
-(defn env-ns-overrides
-  "Parse SYNTHIGY_LOG_NS into a sequence of [ns-pattern level] pairs."
+(defn portal?
+  "True when the portal launched this engine (SYNTHIGY_LIFECYCLE=portal) and owns its lifecycle."
   []
-  (when-let [s (env :synthigy-log-ns)]
-    (->> (str/split s #",")
-         (map str/trim)
-         (remove str/blank?)
-         (keep (fn [pair]
-                 (let [[ns lvl] (str/split pair #"=" 2)
-                       ns (some-> ns str/trim)
-                       lvl (parse-level lvl)]
-                   (when (and ns lvl) [ns lvl])))))))
+  (= "portal" (env :synthigy-lifecycle)))
+
 
 ;;; ============================================================================
 ;;; JSON wire formatter — locked schema v2
@@ -339,22 +329,18 @@
   []
   (shutdown!)
   (install-pipeline!)
-  (let [root-level   (env-root-level)
-        ns-overrides (env-ns-overrides)
-        store-r      {}]                        ; always on
+  (let [root-level :info
+        store-r    {}]                          ; always on
     (install-store-bridge! store-r)
     (t/set-min-level! root-level)
-    (doseq [[ns-pat lvl] ns-overrides]
-      (set-ns-min-level! ns-pat lvl))
     (let [routing {:root-level   root-level
-                   :ns-overrides (vec ns-overrides)
+                   :ns-overrides []
                    :store        store-r
                    :source       :env}]
       (reset! current-routing routing)
       (reset! env-routing     routing))
     {:store-bridged? true
-     :root-level     root-level
-     :ns-overrides   (vec ns-overrides)}))
+     :root-level     root-level}))
 
 ;;; ============================================================================
 ;;; Taps — runtime-attached ring-buffer handlers (REPL + operator console)

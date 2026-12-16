@@ -100,13 +100,12 @@
               "Bearer token rejected")
     nil))
 
-(defn impersonation-refusal
-  "Why the token's OAuth client may not act as users (first failing check, most severe first), or nil when it may."
+(defn client-refusal
+  "Why the token's OAuth client may not act through sessions (first failing check, most severe first), or nil when it may."
   [iam]
-  (let [client_id (get-in iam [:claims :client_id])
-        client (when client_id (oauth/get-client client_id))
-        public? (boolean (#{:public "public"} (:type client)))
-        trusted? (boolean (get-in client [:settings "trusted"]))]
+  (let [claims (:claims iam)
+        client_id (:client_id claims)
+        client (when client_id (oauth/get-client client_id))]
     (cond
       (nil? client_id)
       (ex-info "Acting as a user needs a token issued to an OAuth client"
@@ -122,15 +121,30 @@
                {:code "CLIENT_INACTIVE"
                 :client-id client_id})
 
-      public?
-      (ex-info "Public clients cannot impersonate users"
+      (not (#{:confidential "confidential"} (:type client)))
+      (ex-info "Only confidential clients can act as users"
                {:code "PUBLIC_CLIENT_FORBIDDEN"
                 :client-id client_id})
 
-      (not trusted?)
-      (ex-info "Client not authorized for impersonation"
-               {:code "NOT_TRUSTED"
+      (:sid claims)
+      (ex-info "Acting as a user needs the client's own token, not a user's"
+               {:code "USER_TOKEN_FORBIDDEN"
                 :client-id client_id}))))
+
+(defn acting
+  "The user xid session `sid` acts as for the token's client; throws ex-info with :code when it may not."
+  [iam sid]
+  (when-let [e (client-refusal iam)] (throw e))
+  (let [client-id (get-in iam [:claims :client_id])
+        row       (oauth/acting-session sid)
+        refuse    (fn [code msg] (throw (ex-info msg {:code code :client-id client-id})))]
+    (cond
+      (nil? row)                     (refuse "SESSION_NOT_FOUND" "Session not found")
+      (not (:active row))            (refuse "SESSION_INACTIVE" "Session is no longer active")
+      (not= client-id (:client row)) (refuse "SESSION_CLIENT_MISMATCH" "Session was not issued through this client")
+      (nil? (:user row))             (refuse "SESSION_NOT_FOUND" "Session has no user"))
+    (oauth/touch-session! (:id row))
+    (:user row)))
 
 (defn authenticate-request
   "Authenticate request to {:principal :claims} or nil; no audience means platform, never 'any'."

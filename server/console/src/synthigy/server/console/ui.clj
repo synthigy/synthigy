@@ -851,7 +851,7 @@
 (defn chip-remove
   "Deselect `xid` through the picker's own option, so removal takes the same path as an unpick."
   [k xid]
-  (format "document.querySelector('#%s-select ty-option[value=\"%s\"][selected]')?.click()" (name k) xid))
+  (format "document.querySelector('#%s-select')?.deselectValue('%s')" (name k) xid))
 
 (defn chip
   [k icon show {:keys [xid active] :as row}]

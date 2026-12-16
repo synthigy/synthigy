@@ -32,6 +32,9 @@
     [synthigy.db SQLite])
   (:gen-class))
 
+(def now-sql
+  "strftime('%Y-%m-%d %H:%M:%f', 'now')")
+
 (defn human-version
   "ICU version behind the driver's HUMAN collation; closes the pool and throws when the driver has none."
   [^HikariDataSource datasource]
@@ -90,15 +93,6 @@
                 "Connected to SQLite database")
       (db/map->SQLite (assoc config :datasource datasource)))))
 
-(defn synchronous-mode
-  "SQLITE_SYNCHRONOUS as a pragma value; NORMAL when unset."
-  [v]
-  (let [m (str/upper-case (str/trim (or v "NORMAL")))]
-    (if (#{"OFF" "NORMAL" "FULL" "EXTRA"} m)
-      m
-      (throw (ex-info (str "SQLITE_SYNCHRONOUS must be OFF, NORMAL, FULL or EXTRA, not " (pr-str v))
-                      {:value v})))))
-
 (defn from-env
   "SQLite connection config: the instance's db/synthigy.db, pool size from SQLITE_POOL_SIZE."
   []
@@ -106,7 +100,7 @@
     (log/info {:id ::path-from-env :data {:path path}} "SQLite database path")
     {:path path
      :max-connections (Integer/parseInt (env :sqlite-pool-size "8"))
-     :synchronous (synchronous-mode (env :sqlite-synchronous))}))
+     :synchronous "NORMAL"}))
 
 (defn freelist-count
   [db]

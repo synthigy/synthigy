@@ -784,6 +784,10 @@
                                          :last_error (or (not-empty error) "The App crashed; the portal is restarting it")
                                          :restarts (max 1 (or restarts 1)) :retry_at (instant retryAt)
                                          :exit_code exitCode :oom_killed (boolean oomKilled)}))
+        "unknown" (when up
+                    (write-state! cx {:status :failed
+                                      :last_error (str "The portal cannot reach Podman, so the App's real state is unknown: " error)
+                                      :restarts (or (get-in c [:state :restarts]) 0)}))
         "running" (when (and up (get-in c [:state :restarts]))
                     (write-state! cx (merge {:status :running :last_error nil} crash-cleared))
                     (queue-sync!))
@@ -853,7 +857,11 @@
 (defn reconcile-now!
   "Make the portal run each switched-on client of an App on the App's active image, and nothing else; an App seen for the first time since start, or whose active image changed, rolls out afresh."
   []
-  (when-let [apps (try (or (portal-apps) []) (catch Throwable _ nil))]
+  (when-let [apps (try (or (portal-apps) [])
+                       (catch Throwable t
+                         (log/warn {:id ::reconcile-skipped :data {:action :stopped :subject :app :error (ex-message t)}}
+                                   "Apps not reconciled: the portal did not list them")
+                         nil))]
     (let [clients (access/with-principal nil
                     (dataset/search-entity :iam/app nil {:xid nil :active nil
                                                          :app [{:selections {:xid nil :active_image [{:selections {:xid nil}}]}}]}))
@@ -944,7 +952,7 @@
                      :relation-xids #{(str (id/relation :apps/app->hostnames))}}
                     (fn [_] (queue-sync!))
                     (fn [_] (queue-sync!)))
-  (when (log/supervised?)
+  (when (log/portal?)
     (reconcile!)))
 
 (defn stop! []

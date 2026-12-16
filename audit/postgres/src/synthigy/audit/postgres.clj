@@ -53,6 +53,8 @@
       request_id    TEXT,
       scope_xid     TEXT,
       txid          BIGINT)"
+   "ALTER TABLE __audit_entity ADD COLUMN IF NOT EXISTS via_client TEXT"
+   "ALTER TABLE __audit_relation ADD COLUMN IF NOT EXISTS via_client TEXT"
    "CREATE INDEX IF NOT EXISTS __audit_entity_record_ts ON __audit_entity (record_xid, ts)"
    "CREATE INDEX IF NOT EXISTS __audit_entity_seq ON __audit_entity (seq)"
    "CREATE INDEX IF NOT EXISTS __audit_entity_ts ON __audit_entity USING BRIN (ts)"
@@ -63,11 +65,11 @@
 
 (def entity-columns
   ["ts" "tenant_xid" "record_xid" "entity_xid" "attribute_xid" "value" "op"
-   "actor_xid" "request_id" "scope_xid" "txid" "seq"])
+   "actor_xid" "request_id" "scope_xid" "txid" "seq" "via_client"])
 
 (def relation-columns
   ["ts" "tenant_xid" "relation_xid" "from_xid" "to_xid" "op"
-   "actor_xid" "request_id" "scope_xid" "txid" "seq"])
+   "actor_xid" "request_id" "scope_xid" "txid" "seq" "via_client"])
 
 (defn exec! [^Connection c & sqls]
   (with-open [st (.createStatement c)]
@@ -159,7 +161,8 @@
    :actor         (.getString rs "actor_xid")
    :request       (.getString rs "request_id")
    :scope         (.getString rs "scope_xid")
-   :txid          (read-txid rs)})
+   :txid          (read-txid rs)
+   :via-client (.getString rs "via_client")})
 
 (defn read-relation-event [^ResultSet rs]
   {:track        :relation
@@ -173,7 +176,8 @@
    :actor        (.getString rs "actor_xid")
    :request      (.getString rs "request_id")
    :scope        (.getString rs "scope_xid")
-   :txid         (read-txid rs)})
+   :txid         (read-txid rs)
+   :via-client (.getString rs "via_client")})
 
 (defn query [sql params read-row]
   (with-open [^Connection c (.getConnection ^DataSource (:datasource db/*db*))

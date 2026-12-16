@@ -41,7 +41,8 @@
       request_id    VARCHAR,
       scope_xid     VARCHAR,
       txid          VARCHAR,
-      seq           BIGINT
+      seq           BIGINT,
+      via_client    VARCHAR
     )"
    "CREATE TABLE IF NOT EXISTS audit_relation (
       ts            TIMESTAMP,
@@ -54,8 +55,11 @@
       request_id    VARCHAR,
       scope_xid     VARCHAR,
       txid          VARCHAR,
-      seq           BIGINT
-    )"])
+      seq           BIGINT,
+      via_client    VARCHAR
+    )"
+   "ALTER TABLE audit_entity ADD COLUMN IF NOT EXISTS via_client VARCHAR"
+   "ALTER TABLE audit_relation ADD COLUMN IF NOT EXISTS via_client VARCHAR"])
 
 (defn with-tx
   "Run `f` on `conn` inside one transaction; rollback and rethrow so a failed drainer batch stays queued."
@@ -73,7 +77,7 @@
 (defn delete-seq-range!
   "Idempotency for a retried drainer batch: its seqs are contiguous and owned by it alone."
   [^Connection conn table rows]
-  (when-let [seqs (seq (keep peek rows))]
+  (when-let [seqs (seq (keep policy/row-seq rows))]
     (with-open [ps (.prepareStatement conn (str "DELETE FROM " table " WHERE seq BETWEEN ? AND ?"))]
       (.setLong ps 1 (long (apply min seqs)))
       (.setLong ps 2 (long (apply max seqs)))
@@ -81,12 +85,12 @@
 
 (defn append-row! [^DuckDBAppender a row]
   (.beginRow a)
-  (let [last-i (dec (count row))
-        txid-i (dec last-i)]
+  (let [seq-i  (- (count row) 2)
+        txid-i (dec seq-i)]
     (doseq [[i v] (map-indexed vector row)]
       (cond
         (zero? i)    (.appendLocalDateTime a v)
-        (= i last-i) (if (nil? v) (.append a ^String v) (.append a (long v)))
+        (= i seq-i)  (if (nil? v) (.append a ^String v) (.append a (long v)))
         (= i txid-i) (.append a ^String (some-> v str))
         :else        (.append a ^String v))))
   (.endRow a))
@@ -112,7 +116,8 @@
    :actor         (.getString rs "actor_xid")
    :request       (.getString rs "request_id")
    :scope         (.getString rs "scope_xid")
-   :txid          (.getString rs "txid")})
+   :txid          (.getString rs "txid")
+   :via-client (.getString rs "via_client")})
 
 (defn read-relation-event [^ResultSet rs]
   {:track        :relation
@@ -126,7 +131,8 @@
    :actor        (.getString rs "actor_xid")
    :request      (.getString rs "request_id")
    :scope        (.getString rs "scope_xid")
-   :txid         (.getString rs "txid")})
+   :txid         (.getString rs "txid")
+   :via-client (.getString rs "via_client")})
 
 (defn compile-where [track {:keys [record-xid between cursor seq tenant]}]
   (let [parts (cond-> []

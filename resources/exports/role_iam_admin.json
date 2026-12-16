@@ -1,6 +1,9 @@
 {
   "active" : true,
-  "description" : "Full administrator: owns the entire IAM, OAuth, federation and service-identity surface — users, groups, roles, profiles, clients, APIs, scopes, sessions, federation providers, auth connectors, external identities. Row guards do not apply. The only preset that can reach federation config, OAuth app config, and service identities.",
+  "browse_entities" : [ {
+    "xid" : "P2G9jsr3FReSGAs1AfeErp"
+  } ],
+  "description" : "Full administrator: owns the entire IAM, OAuth, federation and service-identity surface — users, groups, roles, profiles, clients, APIs, scopes, federation providers, auth connectors, external identities. Row guards do not apply. Sessions are browse-only: only the engine writes them. The only preset that can reach federation config, OAuth app config, and service identities.",
   "from_delete_relations" : [ {
     "xid" : "9hMX1U9GJWbrZLgarrfnaG"
   }, {
@@ -43,8 +46,6 @@
     "xid" : "CLAE8TtQwCKDKy5v6y5Qw1"
   }, {
     "xid" : "KV4seQm27gTAUHCxWERS12"
-  }, {
-    "xid" : "P2G9jsr3FReSGAs1AfeErp"
   }, {
     "xid" : "P5apo8kss7HEgtjdxXozwz"
   }, {

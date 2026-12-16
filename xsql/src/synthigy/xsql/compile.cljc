@@ -153,10 +153,30 @@
 
 ;; ── Top-level ───────────────────────────────────────────────────────────
 
+(def delete-ops #{"purge" "slice"})
+
+(defn optional-params
+  "The `?name?` parameters of a query, root parens included."
+  [query-node]
+  (filter #(and (= :param-ref (:node %)) (:optional? %))
+          (mapcat #(tree-seq :children :children %) [(:root-parens query-node) query-node])))
+
+(defn throw-optional-in-delete
+  "A purge or slice with an optional parameter is an error: a left-out value drops its condition and widens the delete."
+  [op [first-ref :as refs]]
+  (throw (ex-info (str "@" op " can't take optional "
+                       (str/join ", " (distinct (map #(str "?" (:param-name %) "?") refs)))
+                       " (PARAM_OPTIONAL_IN_DELETE): a left-out parameter drops its condition and the " op
+                       " would act on more than was asked; make it required")
+                  {:code "PARAM_OPTIONAL_IN_DELETE" :span (:span first-ref)})))
+
 (defn compile-query
   "Compile a :query AST node to `{:selections {…} :args {…}?}`."
   ([query-node] (compile-query query-node nil))
   ([query-node op]
+   (when (delete-ops op)
+     (when-let [refs (seq (optional-params query-node))]
+       (throw-optional-in-delete op refs)))
    (let [entity (some-> (:root-entity query-node) :text)
          root-parens-args (when-let [p (:root-parens query-node)]
                             (when-let [al (ast/find-child p :arg-list)]

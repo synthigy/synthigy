@@ -25,7 +25,7 @@
    [next.jdbc.result-set :as jdbc-rs]
    [nano-id.core :refer [nano-id]]
    [synthigy.dataset
-    :refer [deployed-relation deployed-entity deployed-model]]
+    :refer [deployed-relation deployed-entity deployed-model *every-row*]]
    [synthigy.dataset.access :as access :refer [*operation-rules*]]
    [synthigy.dataset.core :as core]
    [synthigy.data :as data]
@@ -247,7 +247,7 @@
     (let [normalized (normalize-entity-name entity-ref)
           entity-idx (:entity @_indexes)]
       (or (get entity-idx normalized)
-          (let [hint (suggest-similar normalized (keys entity-idx))]
+          (let [hint (suggest-similar normalized (filter #(access/entity-allows? (get entity-idx %) #{:read}) (keys entity-idx)))]
             (throw (ex-info (cond-> (str "Unknown entity: " entity-ref)
                               hint (str ". Did you mean \"" hint "\"?"))
                             (cond-> {:code "UNKNOWN_ENTITY" :entity entity-ref}
@@ -279,9 +279,11 @@
                          (normalize-entity-name (or (:to-label rel) "")))
                   (id/extract rel)))
               relations)
-        (let [available (mapv (fn [rel]
-                                (normalize-entity-name (or (:to-label rel) "")))
-                              relations)
+        (let [available (if (access/entity-allows? entity-id #{:read})
+                          (into [] (comp (filter #(access/relation-allows? (id/extract %) #{:read}))
+                                         (map #(normalize-entity-name (or (:to-label %) ""))))
+                                relations)
+                          [])
               hint (suggest-similar normalized-label available)]
           (throw (ex-info (cond-> (str "Unknown relation: " entity-name "." label)
                             hint (str ". Did you mean \"" entity-name "." hint "\"?")
@@ -303,12 +305,13 @@
   "The quoted self-FK column of tree relation `on`; throws UNKNOWN_TREE_RELATION for anything else."
   [entity-id on]
   (let [k (keyword on)
+        shown (if (keyword? on) (pr-str (name on)) (pr-str on))
         {:keys [recursions]} (deployed-schema-entity entity-id)]
     (if (contains? recursions k)
       (str \" (name k) \")
-      (throw (ex-info (str "`" (name on) "` is not a tree relation of this entity")
+      (throw (ex-info (str shown " is not a tree relation of this entity")
                       {:code "UNKNOWN_TREE_RELATION"
-                       :relation (name on)
+                       :relation shown
                        :available (sort (map name recursions))})))))
 
 (declare read-scope-guard)
@@ -753,8 +756,7 @@
             (narrow [schema]
               (concat
                (keys (:fields schema))
-               (keys (:relations schema))
-               recursions))
+               (keys (:relations schema))))
             (pull-reference [[table id] schema cursor]
               (let [data (merge
                           (select-keys (get-in db [table id]) (narrow schema))
@@ -762,13 +764,16 @@
                     data' (reduce-kv
                            (fn [data' k v]
                              (cond
-                               (not (or (contains? (:relations schema) k) (recursions k)))
+                               (not (contains? (:relations schema) k))
                                data'
   
                                (list-reference? v)
                                (assoc data' k (mapv
                                                #(pull-reference % (get-in schema [:relations k]) (conj cursor k))
                                                (distinct v)))
+                                 ;;
+                               (and (recursions k) (nil? v))
+                               (dissoc data' k)
                                  ;;
                                (and (recursions k) (not= v id) (not= v [table id]))
                                (let [child-schema (or (get-in schema [:relations k]) schema)]
@@ -1557,17 +1562,51 @@
     :left
     (#{:left :inner :none} v)))
 
+(defn refuse-bad-window!
+  "Throws BAD_ARGS_SHAPE when `args` holds a `_limit` or `_offset` that is not a non-negative integer; returns `args`."
+  [args]
+  (doseq [k [:_limit :_offset]
+          :let [v (get args k)]
+          :when (and (some? v) (not (nat-int? v)))]
+    (throw (ex-info (str (name k) " must be a non-negative integer. Got: " (pr-str v))
+                    {:code "BAD_ARGS_SHAPE"
+                     :rule "args_value"
+                     :argument (name k)
+                     :expected "a non-negative integer"})))
+  args)
+
+(defn refuse-removed-args!
+  "Throws BAD_ARGS_SHAPE when `args` holds `_where` or `_maybe` at any depth, both removed; returns `args`."
+  [args]
+  (when (map? args)
+    (when (contains? args :_where)
+      (throw (ex-info "_where was removed; put field predicates directly in args: {\"name\": {\"_eq\": \"x\"}}"
+                      {:code "BAD_ARGS_SHAPE"
+                       :rule "args_where"
+                       :modifier "_where"})))
+    (when (contains? args :_maybe)
+      (throw (ex-info "_maybe was removed; use _or for alternatives: {\"_or\": [{...}, {...}]}; a relation keeps its parents unless _join says otherwise"
+                      {:code "BAD_ARGS_SHAPE"
+                       :rule "args_maybe"
+                       :modifier "_maybe"})))
+    (doseq [[k v] args]
+      (case k
+        (:_and :_or) (when (sequential? v) (run! refuse-removed-args! v))
+        :_not (refuse-removed-args! v)
+        (when-not (and (keyword? k) (str/starts-with? (name k) "_"))
+          (refuse-removed-args! v)))))
+  args)
+
 (defn normalize-join
-  "Args with `:_join` coerced to its mode; throws INVALID_JOIN on an unknown value or on `none` with `_maybe`."
+  "Args with `:_join` coerced to its mode; throws INVALID_JOIN on an unknown value."
   [entity-id args]
   (if-not (and (map? args) (contains? args :_join))
     args
     (let [v (:_join args)
           mode (join-mode v)
           entity-name (:name (deployed-schema-entity entity-id))]
-      (when (or (nil? mode) (and (= :none mode) (contains? args :_maybe)))
-        (throw (ex-info (str "Invalid _join " (pr-str v) " on entity " entity-name
-                             (if mode ": none cannot be combined with _maybe" ". Supported: left, inner, none"))
+      (when (nil? mode)
+        (throw (ex-info (str "Invalid _join " (pr-str v) " on entity " entity-name ". Supported: left, inner, none")
                         {:code "INVALID_JOIN"
                          :entity entity-name
                          :value (if (keyword? v) (name v) v)
@@ -1602,14 +1641,58 @@
                      :attribute (name k)
                      :path [:args]}))))
 
+(defn readable-names
+  "The names among `ks` on `entity-id` the caller may read, for a hint."
+  [entity-id ks]
+  (let [{:keys [field->attribute relations]} (deployed-schema-entity entity-id)]
+    (keep (fn [k]
+            (let [k (keyword k)
+                  attr (field->attribute k)
+                  {rel :relation dir :rbac/direction} (relations k)]
+              (when (cond attr (access/attribute-allows? entity-id attr :read)
+                          rel (access/relation-allows? rel dir #{:read})
+                          :else true)
+                (name k))))
+          ks)))
+
+(defn check-order-by!
+  "Throws UNKNOWN_ATTRIBUTE or INVALID_ORDER when `order-by` names a key the entity cannot sort by."
+  [entity-id order-by fields ops relation-keys]
+  (doseq [[k v] order-by
+          :let [relation? (contains? relation-keys k)
+                own? (or (contains? fields k) (contains? ops k))]
+          :when (if (map? v) (not relation?) (not own?))]
+    (let [entity (:name (deployed-schema-entity entity-id))
+          path [:args :_order_by]]
+      (throw
+       (cond
+         (and own? (map? v))
+         (ex-info (str "Can't sort through '" (name k) "': it is not a relation of " entity)
+                  {:code "INVALID_ORDER" :entity entity :relation (name k) :path path})
+
+         relation?
+         (ex-info (str "Can't sort by relation '" (name k) "' itself: name a field of it, as in {\"" (name k) "\": {\"field\": \"asc\"}}")
+                  {:code "INVALID_ORDER" :entity entity :relation (name k) :path path})
+
+         :else
+         (let [candidates (concat (map name fields) (map name (keys ops)) (map name relation-keys))]
+           (ex-info (str "Unknown attribute " (pr-str k) " in args on entity " entity)
+                    (cond-> {:code "UNKNOWN_ATTRIBUTE"
+                             :entity entity
+                             :attribute (name k)
+                             :rule "schema_attribute"
+                             :path path}
+                      (<= (count candidates) 200)
+                      (assoc :hint (suggest-similar (name k) (readable-names entity-id candidates)))))))))))
+
 (defn filter-fields
-  "Field keys an args map filters on through `_maybe`, `_not`, `_or` and `_and`."
+  "Field keys an args map filters on through `_not`, `_or` and `_and`."
   [args]
   (letfn [(walk [m]
             (when (map? m)
               (mapcat (fn [[k v]]
                         (cond
-                          (#{:_maybe :_not} k) (walk v)
+                          (= :_not k) (walk v)
                           (#{:_or :_and} k) (mapcat walk v)
                           (str/starts-with? (name k) "_") nil
                           :else [k]))
@@ -1713,16 +1796,19 @@
 
 (def id-comparisons #{:_eq :_neq :_in :_nin :_not_in})
 
+(def list-operators #{:_in :_nin :_not_in})
+
 (defn id-comparison
   "A reference compared to xids or euuids as a filter on the target's id field; nil for anything else."
   [v]
   (when (and (map? v) (seq v) (every? id-comparisons (keys v)))
     (let [ids (mapcat #(if (coll? %) % [%]) (vals v))]
-      (when (and (seq ids) (every? #(or (string? %) (uuid? %)) ids))
+      (when (and (every? #(or (string? %) (uuid? %)) ids)
+                 (or (seq ids) (every? list-operators (keys v))))
         {(id/key) v}))))
 
 (def args-operator-keys
-  #{:_or :_and :_not :_maybe
+  #{:_or :_and :_not
     :_limit :_offset :_order_by :_distinct :_join
     :_eq :_neq :_lt :_lte :_le :_gt :_gte :_ge
     :_in :_nin :_not_in :_like :_ilike :_is_null :_is_not_null})
@@ -1736,24 +1822,54 @@
     (#{{:_is_null true} {:_is_not_null false} {:_eq nil}} v) :none
     (#{{:_is_null false} {:_is_not_null true} {:_neq nil}} v) :exists))
 
-(defn prune-empty-lists
-  "`v` without `_in`/`_nin`/`_not_in` over an empty list, so they constrain nothing, as at the root."
-  [v]
-  (if-not (map? v)
-    v
-    (reduce-kv
-     (fn [m k x]
-       (cond
-         (and (#{:_in :_nin :_not_in} k) (coll? x) (empty? x)) m
-         (= :_and k) (if-let [xs (seq (keep #(not-empty (prune-empty-lists %)) x))] (assoc m k (vec xs)) m)
-         (= :_or k) (let [xs (map prune-empty-lists x)] (if (some empty? xs) m (assoc m k (vec xs))))
-         (map? x) (if-let [x' (not-empty (prune-empty-lists x))] (assoc m k x') m)
-         :else (assoc m k x)))
-     {}
-     v)))
+(def leaf-operators
+  #{:_eq :_neq :_ne :_lt :_lte :_le :_gt :_gte :_ge :_in :_nin :_not_in :_like :_ilike :_is_null :_is_not_null})
+
+(def ^:private meta-arg-keys
+  "Args keys that are query metadata (join/paging/ordering/distinct), not field predicates."
+  #{:_join :_limit :_offset :_order_by :_distinct})
+
+(defn leaf-kind
+  "What operator `cn` over `cv` asks of a field: :value, :null, :not-null, :none (`_in []`), :all (`_nin []`) or :unsent."
+  [cn cv]
+  (cond
+    (and (list-operators cn) (coll? cv) (empty? cv)) (if (= :_in cn) :none :all)
+    (and (sequential? cv) (empty? cv)) :unsent
+    (some? cv) :value
+    (= :_eq cn) :null
+    (= :_neq cn) :not-null
+    :else :unsent))
+
+(defn args-kind
+  "What `args` ask of the rows: :real (a condition), :none (matches nothing), :all (matches everything) or :unsent."
+  [args]
+  (letfn [(all-of [kinds] (cond (some #{:none} kinds) :none
+                                (some #{:real} kinds) :real
+                                (some #{:all} kinds) :all
+                                :else :unsent))
+          (any-of [kinds] (cond (empty? kinds) :none
+                                (some #{:all :unsent} kinds) :all
+                                (every? #{:none} kinds) :none
+                                :else :real))
+          (field-kind [v]
+            (cond
+              (nil? v) :unsent
+              (map? v) (if (some leaf-operators (keys v))
+                         (all-of (for [[op x] v :when (leaf-operators op)]
+                                   (case (leaf-kind op x) (:value :null :not-null) :real :none :none :all :all :unsent)))
+                         (args-kind v))
+              :else :real))]
+    (if (map? args)
+      (all-of (for [[k v] args]
+                (case k
+                  :_and (if (sequential? v) (all-of (map args-kind v)) :unsent)
+                  :_or (if (sequential? v) (any-of (map args-kind v)) :unsent)
+                  :_not (case (args-kind v) :real :real :none :all :all :none :unsent)
+                  (if (or (meta-arg-keys k) (leaf-operators k)) :unsent (field-kind v)))))
+      :unsent)))
 
 (defn relation-key
-  "The args key of a condition answered through relation `k`: `kind` is :exists or :none."
+  "The args key of a condition answered through relation `k`: `kind` is :exists, :none or :skip."
   [kind k]
   (keyword (str "relation." (name kind)) (name k)))
 
@@ -1761,6 +1877,7 @@
   (case (and (keyword? k) (namespace k))
     "relation.exists" :exists
     "relation.none" :none
+    "relation.skip" :skip
     nil))
 
 (defn id-null-test
@@ -1771,24 +1888,31 @@
     v))
 
 (defn relation-condition
-  "`[key value]` of condition `v` on relation `k`: an EXISTS or NOT EXISTS key, the column itself for a to-one value test, nil when it constrains nothing."
+  "`[key value]` of condition `v` on relation `k`: an EXISTS, NOT EXISTS or skip key, or the column itself for a to-one value test."
   [k {:keys [ref? recursion?]} v]
   (let [to-one? (or ref? recursion?)
         v (id-null-test v)]
     (if-let [t (null-test v)]
       (if to-one? [k v] [(relation-key t k) {}])
-      (let [v' (prune-empty-lists v)]
-        (cond
-          (and (map? v) (seq v) (empty? v')) nil
-          (not to-one?) [(relation-key :exists k) v']
-          (id-comparison v') [(relation-key :exists k) (id-comparison v')]
-          (and (map? v') (some #(not (args-operator-keys %)) (keys v'))) [(relation-key :exists k) v']
-          :else (throw (ex-info (format "'%s' is a reference; compare it by xid: %s = ?xid or %s.xid = ?xid"
-                                        (name k) (name k) (name k))
-                                {:code "INVALID_FILTER"
-                                 :rule "reference_by_xid"
-                                 :relation (name k)
-                                 :path [:args k]})))))))
+      (let [[k' v']
+      (cond
+        (not to-one?) (if (and (map? v) (not-any? leaf-operators (keys v)))
+                        [(relation-key :exists k) v]
+                        (throw (ex-info (format "'%s' names a relation; its args are a condition map on the related records, got: %s"
+                                                (name k) (pr-str v))
+                                        {:code "BAD_ARGS_SHAPE"
+                                         :rule "relation_args"
+                                         :relation (name k)
+                                         :path [:args k]})))
+        (id-comparison v) [(relation-key :exists k) (id-comparison v)]
+        (and (map? v) (some #(not (args-operator-keys %)) (keys v))) [(relation-key :exists k) v]
+        :else (throw (ex-info (format "'%s' is a reference; compare it by xid: %s = ?xid or %s.xid = ?xid"
+                                      (name k) (name k) (name k))
+                              {:code "INVALID_FILTER"
+                               :rule "reference_by_xid"
+                               :relation (name k)
+                               :path [:args k]})))]
+        (if (#{:all :unsent} (args-kind {k v})) [(relation-key :skip k) v'] [k' v'])))))
 
 (defn relation-args
   "`args` with every condition on a key of `relations` rewritten by `relation-condition`."
@@ -1799,14 +1923,14 @@
      (fn [m k v]
        (cond
          (#{:_and :_or} k) (assoc m k (mapv #(relation-args % relations) v))
-         (#{:_maybe :_not} k) (assoc m k (relation-args v relations))
-         (contains? relations k) (if-let [[k' v'] (relation-condition k (get relations k) v)] (assoc m k' v') m)
+         (= :_not k) (assoc m k (relation-args v relations))
+         (contains? relations k) (let [[k' v'] (relation-condition k (get relations k) v)] (assoc m k' v'))
          :else (assoc m k v)))
      {}
      args)))
 
 (defn arg-relation-constraints
-  "Constraints of `args` keyed by the relation they filter through, collected across `_and`, `_or`, `_maybe` and `_not`."
+  "Constraints of `args` keyed by the relation they filter through, collected across `_and`, `_or` and `_not`."
   [args relation?]
   (if-not (map? args)
     nil
@@ -1814,7 +1938,7 @@
      (fn [m k v]
        (cond
          (#{:_and :_or} k) (reduce #(merge-with into %1 (arg-relation-constraints %2 relation?)) m v)
-         (#{:_maybe :_not} k) (merge-with into m (arg-relation-constraints v relation?))
+         (= :_not k) (merge-with into m (arg-relation-constraints v relation?))
          (relation? k v) (update m k (fnil conj []) v)
          :else m))
      nil
@@ -1834,6 +1958,8 @@
           table :table
           rls :rls} (deployed-schema-entity entity-id)
          [selection op-entries] (split-op-entries (flatten-selection selection))
+         _ (doseq [[_ v] selection :when (sequential? v) cfg v :when (map? cfg)]
+             (refuse-removed-args! (:args cfg)))
          ops (reduce-kv
               (fn [ops rkey entries]
                 (reduce
@@ -1854,7 +1980,7 @@
                  entries))
               nil
               op-entries)
-         args (normalize-join entity-id args)
+         args (refuse-bad-window! (normalize-join entity-id (refuse-removed-args! args)))
          ;;
          {fields :field
           refs :reference} (distribute-fields (vals fields))
@@ -1901,7 +2027,7 @@
                                          :rule "schema_attribute"
                                          :path [:selections]}
                                   (<= (count candidates) 200)
-                                  (assoc :hint (suggest-similar (name k) candidates))))))))
+                                  (assoc :hint (suggest-similar (name k) (readable-names entity-id candidates)))))))))
                   {(id/key) nil}
                   selection)
          args (reduce-kv
@@ -1916,6 +2042,7 @@
                scalars)
          distinct-on (:_distinct args)
          order-by (:_order_by args)
+         _ (check-order-by! entity-id order-by valid-fields ops relation-key-set)
          order-by-relations (reduce-kv
                              (fn [r k v]
                                (if (map? v) (conj r k) r))
@@ -1988,10 +2115,10 @@
                                                              :rule "schema_attribute"
                                                              :path [:args]}
                                                       (<= (count candidates) 200)
-                                                      (assoc :hint (suggest-similar (name k) candidates)))))))]
+                                                      (assoc :hint (suggest-similar (name k) (readable-names entity-id candidates))))))))]
                                     (reduce clojure.set/union result'
                                             (concat
-                                             (map join-args (vals (select-keys args [:_maybe :_not])))
+                                             (map join-args (vals (select-keys args [:_not])))
                                              (mapcat #(map join-args %) (vals (select-keys args [:_or :_and])))))))
                                 result
                                 args)))]
@@ -2247,12 +2374,7 @@
          limit-offset (when (or limit offset)
                         (proto/limit-offset-clause *db* limit offset))
          order-sql
-         (when (contains? operators :_order_by)
-              (str
-               "order by "
-               (clojure.string/join
-                ", "
-                (letfn [(process-order-by [{:keys [entity/as]
+         (some->> (letfn [(process-order-by [{:keys [entity/as]
                                             :as schema} order-by]
                           (reduce-kv
                            (fn [result field order-by']
@@ -2277,14 +2399,14 @@
                                   :desc " desc nulls last"
                                   :asc " asc nulls first"))))
                    []
-                   (process-order-by schema (get operators :_order_by)))))))
+                   (process-order-by schema (get operators :_order_by))))
+                  not-empty
+                  (clojure.string/join ", ")
+                  (str "order by "))
          order-sql (if (and tiebreak? limit-offset)
                      (with-tiebreak order-sql as (:_distinct operators))
                      order-sql)]
      (str/join " " (remove str/blank? [order-sql limit-offset])))))
-
-(def ^:dynamic *ignore-maybe* true)
-(def ^:dynamic *deep* true)
 
 (def ^:dynamic *skip-left-where* false)
 
@@ -2349,8 +2471,9 @@
   [{{order-by :_order_by limit :_limit offset :_offset distinct :_distinct} :args as :entity/as :as schema}]
   (let [terms (order-terms schema order-by)
         limit-offset (when (or limit offset) (proto/limit-offset-clause *db* limit offset))
-        order-sql (str "order by "
-                       (str/join ", " (map (fn [[sql dir]] (str sql (case dir :desc " desc nulls last" :asc " asc nulls first"))) terms)))]
+        order-sql (when (seq terms)
+                    (str "order by "
+                         (str/join ", " (map (fn [[sql dir]] (str sql (case dir :desc " desc nulls last" :asc " asc nulls first"))) terms))))]
     [(str (cond-> order-sql limit-offset (with-tiebreak as distinct))
           (when limit-offset (str " " limit-offset)))
      (vec (mapcat #(nth % 2) terms))]))
@@ -2379,19 +2502,20 @@
                    "?")]
            ;;
           (if-let [kind (relation-key-kind field)]
+            (if (= :skip kind)
+            [statements data]
             (let [rel (get-in schema [:filter-relations (keyword (name field))])
                   [sql d] (relation-exists rel (if (not-empty prefix) prefix (sql-quote (:entity/table schema))) constraints)]
-              [(conj statements (cond->> sql (= :none kind) (str "not "))) (into data d)])
+              [(conj statements (cond->> sql (= :none kind) (str "not "))) (into data d)]))
           (if (boolean? constraints)
             (if (= :_distinct field)
-              [statements]
-              [(conj statements (str \" (name field) \" " = " constraints))])
+              [statements data]
+              [(conj statements (str field' " = " constraints)) data])
              ;;
             (if (is-relation? field)
-              (if-not *deep* [statements data]
-                      (let [[statements' data'] (query-selection->sql (get-in schema [:relations field]))]
-                        [(into statements statements')
-                         (into data data')]))
+              (let [[statements' data'] (query-selection->sql (get-in schema [:relations field]))]
+                [(into statements statements')
+                 (into data data')])
 
               (let [meta-key? (or (= :_join field)
                                   (#{:_limit :_offset :_order_by :_distinct} field))
@@ -2400,17 +2524,6 @@
                   skip-pred? [statements data]
                   :else
                   (case field
-                    :_maybe
-                    (if *ignore-maybe* [statements data]
-                        (binding [*deep* false]
-                          (let [[statements' data'] (query-selection->sql
-                                                     (-> schema
-                                                         (assoc :args constraints)
-                                                         (dissoc :relations)))]
-                            (if (empty? statements')
-                              [statements data]
-                              [(conj statements [:or statements'])
-                               (into data data')]))))
                     :_join
                     [statements data]
                      ;;
@@ -2452,17 +2565,16 @@
                                (into data (mapcat second parts))]))
                      ;;
                     :_not
-                    (if-not *deep*
-                      [statements data]
-                      (let [[statements' data'] (query-selection->sql
-                                                 (assoc schema :args constraints))]
-                        (if (empty? statements')
-                          [statements data]
-                          [(conj statements
-                                 (str "not ("
-                                      (clojure.string/join " and " statements')
-                                      ")"))
-                           (into data data')])))
+                    (let [[statements' data'] (query-selection->sql
+                                               (assoc schema :args constraints))]
+                      (cond
+                        (seq statements') [(conj statements
+                                                 (str "not ("
+                                                      (clojure.string/join " and " statements')
+                                                      ")"))
+                                           (into data data')]
+                        (= :all (args-kind constraints)) [(conj statements "1=0") data]
+                        :else [statements data]))
                     (:_limit :_offset :_order_by :_distinct)
                     [statements data]
                     (if (and (some? constraints) (not (map? constraints)))
@@ -2470,20 +2582,14 @@
                                       {:code "UNKNOWN_OPERATOR" :operator constraints :path [:args field]}))
                       (reduce-kv
                        (fn [[statements' data'] cn cv]
-                         (if (or
-                              (and
-                               (vector? cv)
-                               (not-empty cv))
-                              (and
-                               (not (vector? cv))
-                               (some? cv)))
+                         (case (leaf-kind cn cv)
+                           :none [(conj statements' "1=0") data']
+                           :null [(conj statements' (format "%s is null" field')) data']
+                           :not-null [(conj statements' (format "%s is not null" field')) data']
+                           (:all :unsent) [statements' data']
                            (let [statement (case cn
-                                             :_in (if-not (empty? cv)
-                                                    (format "%s in (%s)" field' (clojure.string/join "," (repeat (count cv) ph)))
-                                                    "")
-                                             (:_nin :_not_in) (if-not (empty? cv)
-                                                                (format "%s not in (%s)" field' (clojure.string/join "," (repeat (count cv) ph)))
-                                                                "")
+                                             :_in (format "%s in (%s)" field' (clojure.string/join "," (repeat (count cv) ph)))
+                                             (:_nin :_not_in) (format "%s not in (%s)" field' (clojure.string/join "," (repeat (count cv) ph)))
                                              (:_le  :_lte) (str field' " <= " ph)
                                              (:_ge  :_gte) (str field' " >= " ph)
                                              :_eq (str field' " = " ph)
@@ -2495,7 +2601,7 @@
                                              :_limit (str field' " limit ?")
                                              :_offset (str field' " offset ?")
                                              :_is_null (str field' (if cv " is null" " is not null"))
-                                             :_is_not_null (str field' " is not null")
+                                             :_is_not_null (str field' (if cv " is not null" " is null"))
                                              (do
                                                (log/error {:id ::nested-condition-error
                                                            :data {:constraint cn
@@ -2521,11 +2627,7 @@
                                         (conj data' (if-let [e (get encoders field)]
                                                       (e cv)
                                                       cv)))]
-                             [(conj statements' statement) data])
-                           (case cn
-                             :_eq [(conj statements' (format "%s is null" field')) data']
-                             :_neq [(conj statements' (format "%s is not null" field')) data']
-                             [statements' data'])))
+                             [(conj statements' statement) data])))
                        [statements data]
                        constraints))))))))))
       [[] data]
@@ -2562,7 +2664,6 @@
                 (let [[j statements] statement
                       op (str/join
                           (case j
-                            :or " or "
                             :and " and "))]
                   (str
                    (when-not (zero? idx)
@@ -2571,10 +2672,6 @@
                 (str (when-not (zero? idx) j) statement)))
             stack))
           data])))))
-
-(def ^:private meta-arg-keys
-  "Args keys that are query metadata (join/paging/ordering/distinct), not field predicates."
-  #{:_join :_limit :_offset :_order_by :_distinct})
 
 (defn relation-on-predicate
   "Builds a LEFT relation's JOIN ON predicate fragment and its params."
@@ -2585,13 +2682,7 @@
                           (assoc :args where-args)
                           (dissoc :relations))
             [statements data] (query-selection->sql synthetic)
-            stringify (fn stringify [stmt]
-                        (if (vector? stmt)
-                          (let [[op nested] stmt
-                                op-sql (case op :and " and " :or " or " " and ")]
-                            (str "(" (clojure.string/join op-sql (map stringify nested)) ")"))
-                          stmt))
-            sql (clojure.string/join " and " (map stringify statements))]
+            sql (clojure.string/join " and " statements)]
         (when (and sql (not= sql ""))
           [sql (vec data)])))))
 
@@ -2634,8 +2725,7 @@
 (defn relation-left?
   "True when a relation does not scope its parent; absent `:_join` is LEFT, unconditionally."
   [args]
-  (or (contains? args :_maybe)
-      (= :left (join-mode (:_join args)))))
+  (= :left (join-mode (:_join args))))
 
 (defn read-guard
   "`[sql params]` of `entity-id`'s :read RLS at `alias`, `1=0` when RLS applies but no guard does, nil when it does not apply."
@@ -2830,6 +2920,117 @@
                      :relation (name k)
                      :path [:selections (keyword (name k))]}))))
 
+(declare unsent-path)
+
+(defn unsent-in-list
+  "Path of the first branch of `xs` (an `_and` or `_or` list) that is not a condition, is `{}`, or holds an unsent condition, or nil."
+  [xs path]
+  (when (sequential? xs)
+    (some identity
+          (map-indexed
+           (fn [i x]
+             (let [path' (conj path i)]
+               (if (and (map? x) (seq x)) (unsent-path x path') path')))
+           xs))))
+
+(defn unsent-path
+  "Path of the first condition in `args` that carries no value (`{}`, a bare null, an operator over null, an empty `_and`), or nil."
+  [args path]
+  (when (map? args)
+    (some
+     (fn [[k v]]
+       (let [path' (conj path k)]
+         (cond
+           (leaf-operators k) (when (= :unsent (leaf-kind k v)) path')
+           (#{:_limit :_offset} k) (when (nil? v) path')
+           (= :_and k) (if (and (sequential? v) (seq v)) (unsent-in-list v path') path')
+           (= :_or k) (cond (not (sequential? v)) path'
+                            (seq v) (unsent-in-list v path'))
+           (= :_not k) (if (and (map? v) (seq v)) (unsent-path v path') path')
+           (meta-arg-keys k) nil
+           (nil? v) path'
+           (map? v) (if (seq v) (unsent-path v path') path')
+           :else nil)))
+     args)))
+
+(defn constrains?
+  "Whether `args` hold a condition that keeps some row out, or all of them."
+  [args]
+  (contains? #{:real :none} (args-kind args)))
+
+(defn scalar-filter?
+  "Whether selection config `cfg` is the filter on a scalar field (`title = \"x\"`): its args are operators only."
+  [{args :args}]
+  (and (map? args) (seq args) (every? leaf-operators (keys args))))
+
+(defn level-args
+  "`args` of one level with the filters on its scalar selection entries folded in as field conditions."
+  [args selection]
+  (reduce-kv
+   (fn [args' k cfgs]
+     (let [cfg (when (sequential? cfgs) (first cfgs))]
+       (if (and (map? cfg) (scalar-filter? cfg))
+         (update args' :_and (fnil conj []) {k (:args cfg)})
+         args')))
+   args
+   selection))
+
+(defn selection-configs
+  "`[path config]` of every relation config under `selection`, at any depth."
+  [selection path]
+  (when (map? selection)
+    (for [[k cfgs] selection
+          :when (sequential? cfgs)
+          cfg cfgs
+          :when (and (map? cfg) (not (:op cfg)))
+          entry (cons [(conj path k) cfg]
+                      (selection-configs (:selections cfg) (conj path k :selections)))]
+      entry)))
+
+(defn refuse-untargeted!
+  "Throws INVALID_FILTER when a purge or slice names a condition that carries no value, or has nothing to bound it."
+  [op args selection]
+  (when-not (or (nil? args) (map? args))
+    (throw (ex-info (str op " args must be a map. Got: " (pr-str args))
+                    {:code "BAD_ARGS_SHAPE" :rule "args_value" :argument "args" :expected "a map"})))
+  (let [configs (selection-configs selection [:selections])
+        root (level-args args selection)
+        relations (remove (fn [[path cfg]] (or (not= 2 (count path)) (scalar-filter? cfg))) configs)]
+    (refuse-removed-args! args)
+    (run! (fn [[_ cfg]] (refuse-removed-args! (:args cfg))) configs)
+    (doseq [[path a] (cons [[:args] args] (map (fn [[p cfg]] [(conj p :args) (:args cfg)]) configs))
+            :let [at (unsent-path a path)]
+            :when at]
+      (throw (ex-info (str "A " op " acts only on what you send: " (str/join "." (map #(if (keyword? %) (name %) (str %)) at))
+                           " has no value")
+                      {:code "INVALID_FILTER"
+                       :rule "not_sent"
+                       :op op
+                       :path at
+                       :hint "Send a value, or leave the condition out; `_eq: null` and `_neq: null` test for null."})))
+    (case (when-not *every-row* op)
+      "purge" (when-not (or (constrains? root)
+                            (some? (:_limit args))
+                            (some (fn [[_ cfg]] (#{:inner :none} (join-mode (:_join (:args cfg))))) relations))
+                (throw (ex-info "A purge needs a condition or a _limit: without one it deletes every row"
+                                {:code "INVALID_FILTER"
+                                 :rule "unbounded"
+                                 :op op
+                                 :path [:args]
+                                 :hint "Add a condition to args, or a _limit to delete in batches."})))
+      "slice" (when-not (constrains? root)
+                (doseq [[path cfg] relations
+                        :when (not (constrains? (level-args (:args cfg) (:selections cfg))))
+                        :let [rel (name (peek path))]]
+                  (throw (ex-info (str "A slice needs a condition on the root or on " rel ": without one it cuts every " rel " link")
+                                  {:code "INVALID_FILTER"
+                                   :rule "unbounded"
+                                   :op op
+                                   :relation rel
+                                   :path [:args]
+                                   :hint (str "Add a condition to args, or to the args of " rel " (XSQL: ->" rel " (…)).")}))))
+      nil)))
+
 (defn search-stack-from
   "Builds the FROM clause by joining schema's tables; returns `[tables from-sql
    join-on-data]`, `join-on-data` carrying LEFT JOIN ON-clause params in source
@@ -2840,12 +3041,12 @@
               (if (vector? args)
                 (some targeting-args? args)
                 (let [args' (dissoc args :_offset :_limit)
-                      some-constraint? (not-empty (dissoc args' :_and :_or :_maybe :_join))]
+                      some-constraint? (not-empty (dissoc args' :_and :_or :_join))]
                   (if some-constraint?
                     true
                     (some
                      targeting-args?
-                     ((juxt :_and :_or :_maybe) args')))))))
+                     ((juxt :_and :_or) args')))))))
           (targeting-schema? [[_ {:keys [args fields pinned]}]]
             (or
              pinned
@@ -2876,7 +3077,7 @@
                       [zipper])))
           ;; INNER default is deliberate — never default to LEFT here, tree ops break
           (->join [{:keys [args]}]
-            (if (or (:_maybe args) (= :left (join-mode (:_join args :inner))))
+            (if (= :left (join-mode (:_join args :inner)))
               "left"
               "inner"))]
     (let [zipper (schema-zipper schema)
@@ -2957,6 +3158,8 @@
     talias :to/field
     falias :from/field
     ras :relation/as
+    ftable :from/table
+    ttable :to/table
     table :entity/table
     :as schema}
    found-records
@@ -2973,50 +3176,48 @@
         [where d] (search-stack-args level)
         _ (log/trace {:id ::pull-parent-args :data {:table table}}
                      "Looking for PARENT args")
-        [parented pd] (if (= talias "_eid")
-                        (search-stack-args
-                         (-> level
-                             (dissoc :rls)
-                             (assoc :args {:_eid {:_in parents}}
-                                    :entity/as ras)))
-                        (search-stack-args
-                         (-> level
-                             (dissoc :rls)
-                             (assoc :args {(keyword falias) {:_in parents}}
-                                    :entity/as ras))))
-        [exists-sql exists-data] (inner-exists schema as)
-        where (clojure.string/join " and " (remove clojure.string/blank? [where parented exists-sql]))
-        data (reduce into [] (remove nil? [d pd exists-data]))
+        reference? (= talias "_eid")
         {:keys [_limit _offset]} (:args schema)
-        windowed? (or _limit _offset)
+        paged? (or _limit _offset)
+        [parented pd] (search-stack-args
+                       (-> level
+                           (dissoc :rls)
+                           (assoc :args {(if (or paged? reference?) :_eid (keyword falias)) {:_in parents}}
+                                  :entity/as (if paged? "__p" ras))))
+        [exists-sql exists-data] (inner-exists schema as)
         [order-sql order-data] (if (term-order? level)
                                  (let [terms (order-terms level (get-in level [:args :_order_by]))]
                                    [(str "order by "
                                          (str/join ", " (map (fn [[sql dir]] (str sql (case dir :desc " desc nulls last" :asc " asc nulls first"))) terms)))
                                     (vec (mapcat #(nth % 2) terms))])
                                  [(modifiers-selection->sql (update level :args dissoc :_limit :_offset)) []])
-        order-sql (cond-> order-sql windowed? (with-tiebreak as (get-in level [:args :_distinct])))
-        partition-col (if (= talias "_eid") (str ras "._eid") (str ras \. (sql-quote falias)))
-        base (str "select " (if (= talias "_eid")
-                              (str ras "._eid as " (sql-quote falias))
-                              (str ras \. (sql-quote falias) \, ras \. (sql-quote talias)))
-                  (when-not (empty? fields) (str "," (extend-fields (keys fields) as)))
-                  (when windowed?
-                    (str ", row_number() over (partition by " partition-col
-                         (when-not (clojure.string/blank? order-sql) (str " " order-sql))
-                         ") as __rn"))
-                  \newline "from " from
-                  (when-not (clojure.string/blank? where) (str "\nwhere " where)))
-        sql (if windowed?
-              (let [lo (long (or _offset 0))]
-                (str "select * from (" base ") __w\nwhere __w.__rn > " lo
-                     (when _limit (str " and __w.__rn <= " (+ lo (long _limit))))
-                     "\norder by __w.__rn"))
-              (cond-> base
-                (not (clojure.string/blank? order-sql)) (str \newline order-sql)))]
-    (into [sql] (if windowed?
-                  (concat order-data maybe-data data)
-                  (concat maybe-data data order-data)))))
+        fields-sql (when-not (empty? fields) (str "," (extend-fields (keys fields) as)))]
+    (if-not paged?
+      (let [where (str/join " and " (remove str/blank? [where parented exists-sql]))]
+        (into [(cond-> (str "select " (if reference?
+                                        (str ras "._eid as " (sql-quote falias))
+                                        (str ras \. (sql-quote falias) \, ras \. (sql-quote talias)))
+                            fields-sql
+                            \newline "from " from
+                            (when-not (str/blank? where) (str "\nwhere " where)))
+                 (not (str/blank? order-sql)) (str \newline order-sql))]
+              (concat maybe-data d pd exists-data order-data)))
+      (let [tie (fn [id-col]
+                  (let [cols (str/join ", " (conj (pop (tiebreak-columns as (get-in level [:args :_distinct]))) id-col))]
+                    (if (str/blank? order-sql) (str "order by " cols) (str order-sql ", " cols))))
+            link (str (if reference? (str ras "._eid") (str ras \. (sql-quote falias))) " = __p._eid")
+            per-parent (str "select " as "._eid from " from
+                            "\nwhere " (str/join " and " (remove str/blank? [where link exists-sql]))
+                            \newline (tie (str ras \. (sql-quote (if reference? falias talias))))
+                            " " (proto/limit-offset-clause *db* _limit _offset))]
+        (into [(str "select __p._eid as " (sql-quote falias)
+                    (when-not reference? (str ", " as "._eid as " (sql-quote talias)))
+                    fields-sql
+                    "\nfrom \"" ftable "\" __p join \"" ttable "\" " as
+                    " on " (proto/in-subquery-expr *db* (str as "._eid") per-parent)
+                    "\nwhere " parented
+                    "\norder by __p._eid, " (subs (tie (str as "._eid")) (count "order by ")))]
+              (concat maybe-data d exists-data order-data pd order-data))))))
 
 (defn deep-merge
   "Deep merge maps; nil values never overwrite populated ones."
@@ -3103,7 +3304,6 @@
                               falias :from/field
                               talias :to/field
                               decoders :decoders
-                              args :args
                               as :entity/as
                               ftable :from/table
                               cardinality :type
@@ -3129,9 +3329,7 @@
                                                       :sql (first query)
                                                       :params (vec (rest query))}}
                                               "Sending pull query")
-                                 relations (cond->> (sql/execute! *fetch-con* query core/*return-type*)
-                                              (or (:_limit args) (:_offset args))
-                                              (mapv #(dissoc % :__rn)))
+                                 relations (sql/execute! *fetch-con* query core/*return-type*)
 
                                  talias' (keyword talias)
                                  falias' (keyword falias)
@@ -3175,9 +3373,8 @@
 
 (defn pull-roots [con schema found-records]
   ; (log/tracef "[%s] Found records\n%s" "fieoqj" (pprint found-records))
-  (binding [*ignore-maybe* false]
-    (let [db (pull-cursors con schema found-records)]
-      (construct-response schema db found-records))))
+  (let [db (pull-cursors con schema found-records)]
+    (construct-response schema db found-records)))
 
 (defn pull-references [tx reference-table references]
   (let [table-constraint-mapping
@@ -3464,6 +3661,33 @@
   "Whether `entity-id`'s row `id` passes the bound principal's :read guards."
   [entity-id id]
   (contains? (readable-rows entity-id [id]) id))
+
+(defn unreadable-rows
+  "The `ids` that exist in an entity whose :read guards the bound principal fails."
+  [ids]
+  (let [ids (into [] (comp (remove nil?) (distinct)) ids)
+        guarded (into [] (filter (fn [[entity-id {{:keys [enabled]} :rls}]]
+                                   (and enabled (rls-runtime/should-apply-guards? entity-id :read))))
+                      (deployed-schema))
+        column (fn [row c] (some (fn [[k v]] (when (= c (name k)) v)) row))
+        hits (reduce (fn [m row] (update m (column row "e") (fnil conj #{}) (str (column row "id"))))
+                     {}
+                     (when (seq ids)
+                       ;; at most 400 entities per statement: SQLite refuses a compound select over 500 terms
+                       (for [part (partition-all 400 (map-indexed vector guarded))
+                             chunk (partition-all (chunk-rows-for (count part)) ids)
+                             row (sql/execute!
+                                  (into [(str/join " union all "
+                                                   (for [[i [_ {:keys [table]}]] part]
+                                                     (str "select " i " as e, \"" (id/field) "\" as id from \"" table "\" where \""
+                                                          (id/field) "\" in (" (str/join ", " (repeat (count chunk) \?)) ")")))]
+                                        (mapcat (fn [_] (map id/coerce-arg chunk)) part))
+                                  :raw)]
+                         row)))]
+    (into #{}
+          (mapcat (fn [[i existing]]
+                    (remove (into #{} (map str) (readable-rows (key (nth guarded i)) (vec existing))) existing)))
+          hits)))
 
 (defn rows-outside
   "The `ids` of `table` that fail `guard`; a guard evaluating to NULL fails it."

@@ -1053,24 +1053,16 @@
     (catch Throwable _ nil))
   response)
 
-(defn acting-as
-  "The user xid in the `X-Acting-As` header, or nil."
+(defn acting-session
+  "The session id in the `X-Acting-Session` header, or nil."
   [request]
-  (not-empty (str/trim (str (get-in request [:headers "x-acting-as"])))))
-
-(defn acting-refusal
-  "Why a request naming `X-Acting-As` may not act as that user: [status code message], or nil."
-  [iam]
-  (if-not iam
-    [403 "ACTING_AS_FORBIDDEN" "Acting as a user needs a trusted client's bearer token"]
-    (when-let [e (auth/impersonation-refusal iam)]
-      [403 (:code (ex-data e)) (ex-message e)])))
+  (not-empty (str/trim (str (get-in request [:headers "x-acting-session"])))))
 
 (defn acting-principal
-  "Resolve the X-Acting-As user to a principal; [principal nil] or [nil failure-response]."
-  [xid]
+  "The principal session `sid` acts as for the bearer's client; [principal nil] or [nil failure-response]."
+  [iam sid]
   (try
-    [(:principal (engine/resolve-acting-as xid)) nil]
+    [(:principal (engine/acting-principal (auth/acting iam sid) iam)) nil]
     (catch clojure.lang.ExceptionInfo e
       (let [code (:code (ex-data e))]
         [nil (fail (if (= code "USER_NOT_FOUND") 404 403) code (ex-message e))]))))
@@ -1090,25 +1082,26 @@
   [store-fn request]
   (binding [*request* request]
    (try
-    (if-let [acting (acting-as request)]
-      (let [iam (auth/authenticate-request request engine/platform-audience)]
-        (if-let [[status code message] (acting-refusal iam)]
-          (if (and (nil? iam) (get-in request [:headers "authorization"]))
-            (unauthorized request)
-            (fail status code message))
-          (let [[principal failure] (acting-principal acting)]
-            (or failure
-                (serve-authenticated store-fn
+    (if (some? (get-in request [:headers "x-acting-as"]))
+      (fail 400 "ACTING_AS_REMOVED" "X-Acting-As was removed: send the user's session id as X-Acting-Session")
+    (if-let [sid (acting-session request)]
+      (let [iam (auth/authenticate-request request engine/platform-audience)
+            [principal failure] (acting-principal iam sid)]
+        (cond
+          (and (nil? iam) (get-in request [:headers "authorization"])) (unauthorized request)
+          failure failure
+          :else (serve-authenticated store-fn
                                      (assoc request ::acting-client (get-in iam [:claims :client_id]))
-                                     principal)))))
+                                     principal)))
       (if-let [principal (or (:principal (auth/authenticate-request request engine/platform-audience))
                              (cookie-principal request))]
         (serve-authenticated store-fn request principal)
         (or (when (nil? (get-in request [:headers "authorization"]))
               (some->> (open-route (store-fn) request) (record! request)))
-            (unauthorized request))))
+            (unauthorized request)))))
     (catch Throwable t
-      (log/error! {:id ::request-failed :msg "Files request failed"
-                   :data {:action :failed :subject :files :uri (:uri request) :method (:request-method request)}}
-                  t)
-      (fail 500 "INTERNAL_ERROR" (first (engine/safe-error-message t)))))))
+      (or (write-refusal t)
+          (do (log/error! {:id ::request-failed :msg "Files request failed"
+                           :data {:action :failed :subject :files :uri (:uri request) :method (:request-method request)}}
+                          t)
+              (fail 500 "INTERNAL_ERROR" (first (engine/safe-error-message t)))))))))

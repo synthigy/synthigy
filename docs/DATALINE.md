@@ -19,8 +19,7 @@ reconnects on its own when it can.
 
 History records every change to the entities you choose: inserts, updates,
 deletes, links and unlinks, each with who made it, when, and in which request.
-Switch it on per entity in the data modeling tool (the entity's Audit tab), or
-for everything with `SYNTHIGY_AUDIT_ALL=true`.
+Switch it on per entity in the data modeling tool (the entity's Audit tab).
 
 Attributes classified as **secret** in the model are recorded as changed, but
 their values are withheld. Other classifications — `pii`, `phi`, `internal` —

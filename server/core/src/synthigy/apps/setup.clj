@@ -17,6 +17,7 @@
    [synthigy.apps.model]
    [synthigy.dataset :as dataset]
    [synthigy.dataset.id :as id]
+   [synthigy.dataset.patch :as dataset.patch]
    [synthigy.iam.access :as access]
    [synthigy.iam.transfer :as transfer]
    [synthigy.log :as log]
@@ -30,6 +31,8 @@
    "exports/role_app_developer.json"])
 
 (defn shipped-version [] (dataset/<-resource model-resource))
+
+(def owner-groups-version "0.3.15")
 
 (defn import-roles!
   "Import each shipped App role that does not exist yet and reload IAM's rules; an existing role keeps the grants an admin gave it."
@@ -71,14 +74,18 @@
                                           :shipped shipped :deployed deployed}}
                   "Deploying the Synthigy Apps model")
         (let [packages (when (and deployed (version/newer? migrate/first-image-version deployed))
-                         (migrate/capture))]
+                         (migrate/capture))
+              owners (when (and deployed (version/newer? owner-groups-version deployed))
+                       (dataset.patch/capture-owner-groups :apps/app))]
           (dataset/deploy! v)
           (dataset/reload)
           (import-roles!)
           (when (seq packages)
-            (migrate/apply! packages)))))))
+            (migrate/apply! packages))
+          (when (seq owners)
+            (dataset.patch/restore-owner-groups! :apps/app owners)))))))
 
-(patch/current-version :synthigy/apps "1.6.0")
+(patch/current-version :synthigy/apps "1.7.0")
 
 (defn upgrade-1-6-0!
   "Bring roles shipped before App Image to the grants the role files ship now, without touching what an admin added."
@@ -104,3 +111,11 @@
             "App Program reads its own App State")))
 
 (patch/upgrade :synthigy/apps "1.6.0" (upgrade-1-6-0!))
+
+(defn upgrade-1-7-0!
+  "App Developer reads User Group, so it can give its Apps owner groups."
+  []
+  (grant! developer-role {:read_entities ["KV4seQm27gTAUHCxWERS12"]}
+          "App Developer reads User Group, to give its Apps owner groups"))
+
+(patch/upgrade :synthigy/apps "1.7.0" (upgrade-1-7-0!))

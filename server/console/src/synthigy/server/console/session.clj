@@ -24,7 +24,7 @@
   [request]
   (when-let [sid (session-id request)]
     (when-let [session (oauth/get-session sid)]
-      (when (:active session)
+      (when (and (:active session) (not (oauth/console-idle? session)))
         (assoc session :id sid)))))
 
 (def ^:dynamic *reauth-max-age-ms*
@@ -76,7 +76,9 @@
         (if-let [principal (some-> (:resource-owner session)
                                    iam.context/get-user-context)]
           (do
-            (when (own-page? request) (touch! session))
+            (when (and (own-page? request)
+                       (not (str/starts-with? (str (:uri request)) "/console/live/")))
+              (touch! session))
             (access/with-principal principal
               (handler (assoc request
                               :console/session session

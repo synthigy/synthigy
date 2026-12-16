@@ -128,6 +128,7 @@
                  'to_xid',       NEW.to_xid,
                  'tenant_xid',   (SELECT v FROM _ctx WHERE k='tenant_xid'),
                  'actor_xid',    (SELECT v FROM _ctx WHERE k='actor_xid'),
+                 'via_client',    (SELECT v FROM _ctx WHERE k='via_client'),
                  'request_id',   (SELECT v FROM _ctx WHERE k='request_id'),
                  'scope_xid',    (SELECT v FROM _ctx WHERE k='scope_xid'),
                  'txid',         (SELECT v FROM _ctx WHERE k='txid')
@@ -156,6 +157,7 @@
                  'to_xid',       OLD.to_xid,
                  'tenant_xid',   (SELECT v FROM _ctx WHERE k='tenant_xid'),
                  'actor_xid',    (SELECT v FROM _ctx WHERE k='actor_xid'),
+                 'via_client',    (SELECT v FROM _ctx WHERE k='via_client'),
                  'request_id',   (SELECT v FROM _ctx WHERE k='request_id'),
                  'scope_xid',    (SELECT v FROM _ctx WHERE k='scope_xid'),
                  'txid',         (SELECT v FROM _ctx WHERE k='txid')
@@ -264,6 +266,7 @@
                    'audit',      %s,
                    'tenant_xid', (SELECT v FROM _ctx WHERE k='tenant_xid'),
                    'actor_xid',  (SELECT v FROM _ctx WHERE k='actor_xid'),
+                   'via_client',  (SELECT v FROM _ctx WHERE k='via_client'),
                    'request_id', (SELECT v FROM _ctx WHERE k='request_id'),
                    'scope_xid',  (SELECT v FROM _ctx WHERE k='scope_xid'),
                    'txid',       (SELECT v FROM _ctx WHERE k='txid'),
@@ -277,12 +280,27 @@
             al
             pairs)))
 
+(defn trigger-stamped-fields
+  "{column stamp-field} of the create/modify stamps the stamp trigger keeps; never an event of their own."
+  [entity]
+  (let [stamps (into {} (filter (fn [[_ {:keys [stamp]}]] (#{:create :modify} stamp))) (:fields entity))]
+    (into (sorted-map) (keep (fn [[col xid]] (when-let [f (stamps xid)] [col f]))) (entity-user-fields entity))))
+
 (defn entity-update-trigger-ddl
   [entity-xid {table :table :as entity} audit?]
-  (let [fields (entity-user-fields entity)
-        before (attribute-json-pairs fields "OLD")
-        after  (attribute-json-pairs fields "NEW")
-        when-clause (attribute-when-distinct fields)
+  (let [fields  (entity-user-fields entity)
+        stamped (trigger-stamped-fields entity)
+        before  (attribute-json-pairs fields "OLD")
+        after   (->> fields
+                     (map (fn [[col attr-xid]]
+                            (if (= {:type "timestamp" :stamp :modify} (select-keys (stamped col) [:type :stamp]))
+                              (if (:lock entity)
+                                (format "'%s', CASE WHEN (SELECT v FROM _ctx WHERE k='lock_op') IS 'on' THEN NEW.\"%s\" ELSE %s END"
+                                        attr-xid (name col) sqlite-db/now-sql)
+                                (format "'%s', %s" attr-xid sqlite-db/now-sql))
+                              (format "'%s', NEW.\"%s\"" attr-xid (name col)))))
+                     (str/join ", "))
+        when-clause (attribute-when-distinct (or (not-empty (apply dissoc fields (keys stamped))) fields))
         al     (cond
                  (not audit?) "json('false')"
                  (:lock entity) "CASE WHEN (SELECT v FROM _ctx WHERE k='lock_op') IS 'on' THEN json('false') ELSE json('true') END"
@@ -301,6 +319,7 @@
                    'audit',      %s,
                    'tenant_xid', (SELECT v FROM _ctx WHERE k='tenant_xid'),
                    'actor_xid',  (SELECT v FROM _ctx WHERE k='actor_xid'),
+                   'via_client',  (SELECT v FROM _ctx WHERE k='via_client'),
                    'request_id', (SELECT v FROM _ctx WHERE k='request_id'),
                    'scope_xid',  (SELECT v FROM _ctx WHERE k='scope_xid'),
                    'txid',       (SELECT v FROM _ctx WHERE k='txid'),
@@ -334,6 +353,7 @@
                    'audit',      %s,
                    'tenant_xid', (SELECT v FROM _ctx WHERE k='tenant_xid'),
                    'actor_xid',  (SELECT v FROM _ctx WHERE k='actor_xid'),
+                   'via_client',  (SELECT v FROM _ctx WHERE k='via_client'),
                    'request_id', (SELECT v FROM _ctx WHERE k='request_id'),
                    'scope_xid',  (SELECT v FROM _ctx WHERE k='scope_xid'),
                    'txid',       (SELECT v FROM _ctx WHERE k='txid'),
@@ -375,6 +395,7 @@
                     :to-xid   (id/coerce-stored-id (:to_xid data))
                     :tenant   (id/coerce-stored-id (:tenant_xid data))
                     :actor    (id/coerce-stored-id (:actor_xid data))
+                    :via-client (:via_client data)
                     :request  (:request_id data)
                     :scope    (id/coerce-stored-id (:scope_xid data))
                     :txid     (:txid data)}}}))
@@ -390,6 +411,7 @@
                     :entity-xid entity-xid
                     :tenant     (id/coerce-stored-id (:tenant_xid data))
                     :actor      (id/coerce-stored-id (:actor_xid data))
+                    :via-client (:via_client data)
                     :request    (:request_id data)
                     :scope      (id/coerce-stored-id (:scope_xid data))
                     :txid       (:txid data)
@@ -674,8 +696,9 @@
   (let [principal (access/current-principal)]
     (jdbc/execute! tx
                    [(str "INSERT OR REPLACE INTO _ctx (k, v) VALUES"
-                         " ('actor_xid', ?), ('request_id', ?), ('scope_xid', ?), ('txid', ?), ('lock_op', ?)")
+                         " ('actor_xid', ?), ('via_client', ?), ('request_id', ?), ('scope_xid', ?), ('txid', ?), ('lock_op', ?)")
                     (some-> principal :xid str)
+                    (:via-client principal)
                     (log/request-id)
                     (some-> principal :scope-xid str)
                     (str (uuid-v7))

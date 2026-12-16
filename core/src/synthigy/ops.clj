@@ -41,7 +41,6 @@
               "                                          --grant <g>   add to allowed-grants\n"
               "                                                        (repeatable, e.g.\n"
               "                                                        client_credentials)\n"
-              "                                          --trusted     allow acting_as\n"
               "                                    prints {id secret type roles apis}")))
 
 (defn take-value! [flag more]
@@ -50,13 +49,13 @@
   [(first more) (rest more)])
 
 (defn parse-client-opts
-  "Pulls --secret/--api/--grant/--trusted out of a trailing arg list,
+  "Pulls --secret/--api/--grant out of a trailing arg list,
    wherever they appear; everything left over is positional (role names).
    --api and --grant are repeatable. Returns {:secret :apis :grants
-   :trusted? :roles}."
+   :roles}."
   [args]
   (loop [args (seq args)
-         out {:apis [] :grants [] :roles [] :trusted? false}]
+         out {:apis [] :grants [] :roles []}]
     (if (empty? args)
       out
       (let [a (first args)
@@ -68,7 +67,7 @@
                     (recur more (update out :apis conj v)))
           "--grant" (let [[v more] (take-value! a more)]
                       (recur more (update out :grants conj v)))
-          "--trusted" (recur more (assoc out :trusted? true))
+          "--trusted" (throw (ex-info "--trusted was removed: a confidential client acts for a user through the user's session id" {:code :flag-removed}))
           (recur more (update out :roles conj a)))))))
 
 (defn -main [& [verb & args]]
@@ -90,10 +89,9 @@
         (lifecycle/start! :synthigy/iam)
         (case sub
           "add-client"
-          (let [{:keys [secret apis grants trusted? roles]} (parse-client-opts rest-args)
+          (let [{:keys [secret apis grants roles]} (parse-client-opts rest-args)
                 settings (cond-> {}
-                           (seq grants) (assoc "allowed-grants" grants)
-                           trusted? (assoc "trusted" true))]
+                           (seq grants) (assoc "allowed-grants" grants))]
             (println (json/write-str
                       (verbs/add-client! {:name client-name :id client-id
                                           :type client-type :secret secret

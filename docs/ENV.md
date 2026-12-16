@@ -17,11 +17,8 @@ Where the instance lives and which engine runs.
 | `SYNTHIGY_ENV_FILE` |  | Profile file to use instead of `<home>/.env` (same as `--env`). |
 | `SYNTHIGY_BUNDLE` |  | Which engine bundle runs: `sqlite`, `postgres` or `postgres-clickhouse`. Unset, `synthigy up` opens the setup page. |
 | `SYNTHIGY_VERSION` | `latest` | Engine release to run, e.g. `vX.Y.Z`, or `latest`. |
-| `SYNTHIGY_RELEASES_REPO` | `synthigy/synthigy` | GitHub repository releases are downloaded from (`owner/repo`). |
 | `SYNTHIGY_PROFILE` | `full` | `full` runs identity, OAuth and the console. `bare` runs the data API alone with NO authentication — trusted networks only. |
-| `SYNTHIGY_JAR` |  | A local jar, or a classpath of jars, to run instead of a downloaded release — custom builds, air-gapped machines and app jars ([EMBEDDED.md](EMBEDDED.md)). |
-| `SYNTHIGY_REQUIRE` |  | Namespaces the engine loads before starting, comma separated. For app jars. |
-| `SYNTHIGY_MODULES` |  | Modules the engine starts instead of the default server and console, comma separated (`:my/app,:synthigy/console`). Dependencies start on their own. |
+| `SYNTHIGY_JAR` |  | A local bundle jar to run instead of a downloaded release — custom builds, air-gapped machines and app jars ([EMBEDDED.md](EMBEDDED.md)). |
 | `SYNTHIGY_LICENSE` |  | Commercial license key. Synthigy runs without one. |
 
 ## Server
@@ -34,7 +31,6 @@ Where the instance lives and which engine runs.
 | `SYNTHIGY_IAM_ROOT_URL` |  | Public URL of this instance, e.g. `https://id.example.com`. Issuer of tokens and base of every login and redirect link — set it whenever the instance is reached by any other name than localhost. |
 | `SYNTHIGY_SERVER_ALLOWED_ORIGINS` |  | Extra browser origins allowed to call the API, comma separated ([CORS.md](CORS.md)). |
 | `SYNTHIGY_SERVER_TRUST_PROXY` |  | IPs or CIDRs of the reverse proxies in front of the engine, comma separated, e.g. `127.0.0.1/32,::1/128`. Only a request arriving from one of them has its `X-Forwarded-For`, `-Host` and `-Proto` believed ([PROXY.md](PROXY.md)). |
-| `SYNTHIGY_HTTPKIT_MAX_BODY` | `26214400` | Largest request body the http-kit server accepts, in bytes, and so the largest file one upload can carry ([FILES.md](FILES.md)). http-kit holds every body in memory; the Enso and Jetty servers stream and have no limit. |
 
 ## Files
 
@@ -49,8 +45,6 @@ Where uploaded files keep their bytes ([FILES.md](FILES.md)). Every version of a
 | `SYNTHIGY_FILES_S3_PATH_STYLE` |  | `true`: address the bucket in the path (`host/bucket/key`) rather than the host name. Most self-hosted stores need it. |
 | `SYNTHIGY_FILES_S3_ACCESS_KEY_ID` |  | Access key. Unset: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, then the EC2 instance role. |
 | `SYNTHIGY_FILES_S3_SECRET_ACCESS_KEY` |  | Secret key, paired with the access key. |
-| `SYNTHIGY_FILES_ZIP_MAX_BYTES` | `2147483648` | Largest total of the files one zip download (`POST /files/zip`) may hold, in bytes; more is refused with `ZIP_TOO_LARGE` before anything is sent. |
-| `SYNTHIGY_FILES_ZIP_MAX_ENTRIES` | `10000` | Most files one zip download may hold. |
 
 ## SQLite
 
@@ -59,7 +53,6 @@ The `sqlite` bundle keeps `synthigy.db` and `audit.db` in `<home>/db/`.
 | Variable | Default | Description |
 |---|---|---|
 | `SQLITE_POOL_SIZE` | `8` | Most connections in the pool. |
-| `SQLITE_SYNCHRONOUS` | `NORMAL` | When `synthigy.db` commits reach the disk: `NORMAL` (at WAL checkpoints; a power loss or OS crash can lose the last commits, a process crash cannot) or `FULL` (every commit, slower writes). `OFF` and `EXTRA` are accepted too. |
 
 ## PostgreSQL
 
@@ -99,9 +92,6 @@ The `postgres-clickhouse` bundle sends audit, logs and traffic to ClickHouse.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SYNTHIGY_LOG_LEVEL` | `info` | Lowest level logged: `trace`, `debug`, `info`, `warn`, `error`, `fatal`. |
-| `SYNTHIGY_LOG_NS` |  | Per-namespace levels, comma separated: `synthigy.dataset*=debug,synthigy.oauth=warn`. |
-| `SYNTHIGY_AUDIT_ALL` |  | `true`: record history for every entity and relation, not only the ones marked for audit in the model. |
 | `SYNTHIGY_NODE_ID` |  | Name of this node on traffic and log rows. Default: derived from the machine. |
 
 ## Encryption
@@ -149,6 +139,7 @@ The portal in front of the engine and the apps it runs.
 | `SYNTHIGY_PROXY_ACME_URL` |  | `tls` mode without certificate files: ACME directory to get certificates from (default Let's Encrypt). |
 | `SYNTHIGY_PROXY_ACME_EMAIL` |  | Contact address of the ACME account. |
 | `SYNTHIGY_APPS_DOMAIN` |  | Domain app hostnames go under (`<app>.<domain>`). Unset, apps go under the engine's own name. |
+| `SYNTHIGY_APPS_SCALE_FACTOR` | `1` | How many times the apps pool's size may be sold across volume limits (e.g. `2`, `1.5`). The pool is then a limit, not a reservation; `1` (the default) keeps the sum of the limits within the pool. |
 
 ## CLI and network
 

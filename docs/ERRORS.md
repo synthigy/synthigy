@@ -127,9 +127,9 @@ as `oauth_client`: `{"op": "app-restart", "oauth_client": "<xid>"}`.
 ### apps_client_app
 
 `ROW_FORBIDDEN`. A client goes into an App only when you may change both: the
-client (its owner group, or an admin) and the App (its Owner or Owner Group).
+client (its owner group, or an admin) and the App (its Owner or one of its owner groups).
 Taking a client out of an App needs only the client. A new App with no Owner
-and no Owner Group gets its creator as Owner.
+and no owner groups gets its creator as Owner.
 
 ### apps_hostname
 
@@ -312,7 +312,7 @@ reference itself is refused.
 
 `UNKNOWN_ATTRIBUTE`. A name in `selections` or `args` is neither an attribute
 nor a relation of the entity. `entity` and `attribute` name them, `path` says
-where (`["selections"]` or `["args"]`), and `hint`, when there is one, is the
+where (`["selections"]`, `["args"]` or `["args","_order_by"]`), and `hint`, when there is one, is the
 closest name the entity has. Read the names from the schema (`GET /schema`).
 A selected attribute your roles may not read is left out of the result, not
 refused.
@@ -325,13 +325,34 @@ one doesn't exist: `supported` lists the ones that do.
 ### args_value
 
 `BAD_ARGS_SHAPE`. A modifier with the wrong kind of value: `_limit` and
-`_offset` take a whole number, `_and` and `_or` a list of maps, `_not` and
-`_maybe` a map, `_distinct` a list of attributes, `_join` `"inner"`, `"left"`
-or `"none"`.
+`_offset` take a whole number, `_and` and `_or` a list of maps, `_not` a map,
+`_distinct` a list of attributes, `_join` `"inner"`, `"left"` or `"none"`.
 
 ```json
 {"op": "search", "entity": "task",
  "args": {"_or": [{"status": {"_eq": "open"}}, {"due": {"_lt": "2026-12-01"}}], "_limit": 20}}
+```
+
+### tree_on
+
+`BAD_ARGS_SHAPE`. `search-tree` and `get-tree` walk one tree relation, named by
+`on`: a string or a keyword is a relation name, anything else is refused.
+
+```json
+{"op": "search-tree", "entity": "folder", "on": "parent",
+ "args": {}, "selections": {"name": null}}
+```
+
+### relation_args
+
+`BAD_ARGS_SHAPE`. A relation named in `args` takes a condition map on the related
+records: a list, a scalar, a number or a bare `null` is refused, and so is an
+operator on a to-many relation itself (`{"actors": {"_in": [...]}}`); filter on a
+field of the related records. For "no linked rows" say `"is_null"`, for "has
+linked rows" `"is_not_null"`.
+
+```json
+{"op": "search", "entity": "movie", "args": {"genres": {"name": {"_eq": "Drama"}}}}
 ```
 
 ### order_by_entry
@@ -343,12 +364,34 @@ list of pairs when the order matters:
 {"op": "search", "entity": "movie", "args": {"_order_by": [["release_year", "desc"], ["title", "asc"]]}}
 ```
 
+A key is an attribute of the entity, an operation alias, or a relation or
+reference to sort through. A name that is none of these is `UNKNOWN_ATTRIBUTE`.
+A relation or reference given a plain direction, or an attribute given a map,
+is `INVALID_ORDER`: a reference is never a sort key, name a field of it.
+
+```json
+{"op": "search", "entity": "movie", "args": {"_order_by": {"studio": {"name": "asc"}}}}
+```
+
 ### args_where
 
 `BAD_ARGS_SHAPE`. Field conditions go directly in `args`; `_where` was removed.
 
 ```json
 {"op": "search", "entity": "movie", "args": {"title": {"_ilike": "%dune%"}, "_limit": 10}}
+```
+
+See [Filters and modifiers](DATA.md#filters-and-modifiers).
+
+### args_maybe
+
+`BAD_ARGS_SHAPE`. `_maybe` was removed. A relation keeps its parents unless
+`_join` is `"inner"` or `"none"`, so a filter on a relation goes directly in its
+`args`; alternatives go in `_or`.
+
+```json
+{"op": "search", "entity": "task",
+ "args": {"_or": [{"status": {"_eq": "open"}}, {"priority": {"_gt": 3}}]}}
 ```
 
 See [Filters and modifiers](DATA.md#filters-and-modifiers).
@@ -371,6 +414,42 @@ that condition on the relation.
 ```
 
 See [Writing](DATA.md#writing).
+
+### not_sent
+
+`INVALID_FILTER`. A `purge` or `slice` acts only on what you send. A condition
+without a value is refused, not dropped, because dropping it would widen the call
+to more rows than you asked for. `path` says where it is: `{}` for a field, a
+missing value (`{"year": {"_lt": null}}`), `null` on any operator but `_eq` and
+`_neq`, an empty list on any operator but `_in` and `_not_in`, an empty `_and`, an
+`_and` or `_or` branch that is `{}` or `null`, a `null` `_limit` or `_offset`.
+A read leaves such a condition out and reads on; to test for no value, send
+`{"_eq": null}`.
+
+```json
+{"op": "purge", "entity": "task", "args": {"due": {"_lt": "2026-12-01"}}}
+```
+
+### unbounded
+
+`INVALID_FILTER`. A `purge` with no condition and no `_limit` would delete every
+row, so it is refused: send a condition, or a `_limit` to cap it. A `slice`
+unlinks every link of the relation it cuts unless something bounds it: send a
+condition on the records it starts from or on the relation (`relation` names it).
+A `_limit` does not bound a `slice`. A condition that matches every row is no
+condition: an empty `_not_in`, an `_or` with such a branch or with a branch that
+holds only `_limit` or `_offset`, `_not` over an empty `_in`. An empty `_in` is
+one: it matches nothing, and so is an empty `_or`. Embedded calls
+(`synthigy.dataset/purge`, `slice`) get the same answer as `/data`.
+
+```json
+{"op": "purge", "entity": "task", "args": {"status": {"_eq": "done"}}}
+```
+
+```json
+{"op": "slice", "entity": "movie", "args": {"xid": {"_eq": "…"}},
+ "selections": {"tags": [{}]}}
+```
 
 ## Operations
 

@@ -37,8 +37,12 @@
         "A token carries only the scopes these roles grant on the requested API.")
    {:via [:service-user :user] :sub :description}])
 
+(def owner-groups-link
+  [:owner-groups "Owner groups" :user_group :users
+   "Groups whose members may manage and delete this app."])
+
 (def group-link
-  [:groups "Groups" :user_group :users
+  [:groups "Service user groups" :user_group :users
    "Groups this app belongs to — their roles apply too, and row rules scoped to a group scope the app."
    {:via [:service-user :user]}])
 
@@ -64,11 +68,7 @@
     [:logo-url "Logo URL" :text nil]
     [:allow-signup "Allow sign-up" :switch
      (str "A federated login may create a new account rather than "
-          "requiring one to already be linked.")]
-    [:trusted "Trusted" :switch
-     (str "This app may act on behalf of any user (acting_as), with that "
-          "user's permissions. Confidential apps only.")
-     {:hidden-when "$appType !== 'confidential'"}]]})
+          "requiring one to already be linked.")]]})
 
 (defn client-id-chip
   [row]
@@ -171,7 +171,6 @@
       changes
       (let [settings (merge (:settings current) (:settings changes))
             cleaned  (cond-> settings
-                       (get settings "trusted") (assoc "trusted" false)
                        (some #{"client_credentials"} (get settings "allowed-grants"))
                        (update "allowed-grants" #(vec (remove #{"client_credentials"} %))))]
         (cond-> (assoc changes :secret nil)
@@ -217,5 +216,5 @@
             :head client-id-chip
             :sections [secret-section]
             :confirm (fn [row] (str "/console/iam/apps/" (:xid row) "/secret/regenerate"))
-            :links  [apis-link role-link group-link]
+            :links  [apis-link role-link group-link owner-groups-link]
             :settings settings}})

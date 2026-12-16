@@ -33,6 +33,8 @@
     "Return the LIKE operator for the requested case sensitivity.")
   (limit-offset-clause [db limit offset]
     "Generate LIMIT/OFFSET clause for pagination.")
+  (in-subquery-expr [db column subquery]
+    "SQL true when `column` is one of the values `subquery` selects, `subquery` evaluated once per outer row.")
   (placeholder-for-type [db field-type]
     "Generate placeholder for a parameterized value with optional type cast.")
   (excluded-ref [db column]

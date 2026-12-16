@@ -39,6 +39,7 @@
           scope_xid      String,
           txid           String,
           seq            Int64 DEFAULT 0,
+          via_client     String,
           INDEX idx_entity_seq seq TYPE minmax GRANULARITY 1
         ) ENGINE = MergeTree
         PARTITION BY toYYYYMM(ts)
@@ -58,6 +59,7 @@
           scope_xid      String,
           txid           String,
           seq            Int64 DEFAULT 0,
+          via_client     String,
           INDEX idx_relation_seq seq TYPE minmax GRANULARITY 1
         ) ENGINE = MergeTree
         PARTITION BY toYYYYMM(ts)
@@ -66,7 +68,9 @@
 
 (defn migrations-ddl [db]
   [(str "ALTER TABLE " db ".audit_entity ADD COLUMN IF NOT EXISTS seq Int64 DEFAULT 0")
-   (str "ALTER TABLE " db ".audit_relation ADD COLUMN IF NOT EXISTS seq Int64 DEFAULT 0")])
+   (str "ALTER TABLE " db ".audit_relation ADD COLUMN IF NOT EXISTS seq Int64 DEFAULT 0")
+   (str "ALTER TABLE " db ".audit_entity ADD COLUMN IF NOT EXISTS via_client String")
+   (str "ALTER TABLE " db ".audit_relation ADD COLUMN IF NOT EXISTS via_client String")])
 
 (defn apply-schema! [client {:keys [database] :as config}]
   (ch/exec-ddl! client config (ch/create-db-ddl database))
@@ -85,11 +89,11 @@
 
 (def entity-columns
   [:ts :tenant_xid :record_xid :entity_xid :attribute_xid :value :op
-   :actor_xid :request_id :scope_xid :txid :seq])
+   :actor_xid :request_id :scope_xid :txid :seq :via_client])
 
 (def relation-columns
   [:ts :tenant_xid :relation_xid :from_xid :to_xid :op
-   :actor_xid :request_id :scope_xid :txid :seq])
+   :actor_xid :request_id :scope_xid :txid :seq :via_client])
 
 (defn ->ch-row [columns row]
   (into {}
@@ -118,7 +122,8 @@
    :actor         (blank->nil (:actor_xid r))
    :request       (blank->nil (:request_id r))
    :scope         (blank->nil (:scope_xid r))
-   :txid          (blank->nil (:txid r))})
+   :txid          (blank->nil (:txid r))
+   :via-client    (blank->nil (:via_client r))})
 
 (defn read-relation-event [r]
   {:track        :relation
@@ -132,7 +137,8 @@
    :actor        (blank->nil (:actor_xid r))
    :request      (blank->nil (:request_id r))
    :scope        (blank->nil (:scope_xid r))
-   :txid         (blank->nil (:txid r))})
+   :txid         (blank->nil (:txid r))
+   :via-client   (blank->nil (:via_client r))})
 
 (defn ts-ph [state v]
   (str "parseDateTime64BestEffort(" (ch/bind! state (ch/inst->ch-string v) :String) ", 3)"))

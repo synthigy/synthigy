@@ -138,18 +138,34 @@
                               :tenant tenant
                               :limit (coerce-limit limit)})))
 
+(defn whole-changes
+  "End a seq page on a whole change: a full page drops its last, possibly cut, seq, or completes it when it is the only one."
+  [provider {:keys [limit] :as opts} rows]
+  (let [last-seq (:seq (last rows))]
+    (cond
+      (< (count rows) limit) rows
+      (not= last-seq (:seq (first rows))) (into [] (remove #(= last-seq (:seq %))) rows)
+      :else (into [] (take-while #(= last-seq (:seq %)))
+                  (audit/since provider (assoc opts :seq (dec last-seq) :limit max-limit))))))
+
 (defmethod execute-op "since"
   [provider _ opts]
   (let [cursor (->iso (wire-get opts "cursor"))
+        sq     (wire-get opts "seq")
         tenant (wire-get opts "tenant")
         limit  (wire-get opts "limit")
         track  (wire-get opts "track")]
-    (when (str/blank? (str cursor))
-      (throw (ex-info "cursor is required" {:code "CURSOR_REQUIRED"})))
-    (audit/since provider {:cursor cursor
-                           :tenant tenant
-                           :limit (coerce-limit limit)
-                           :track (some-> track keyword)})))
+    (when (and (str/blank? (str cursor)) (nil? sq))
+      (throw (ex-info "cursor or seq is required" {:code "CURSOR_REQUIRED"})))
+    (when (and (some? sq) (not (integer? sq)))
+      (throw (ex-info "seq must be an integer" {:code "INVALID_SEQ" :seq sq})))
+    (let [opts {:cursor (when-not (str/blank? (str cursor)) cursor)
+                :seq (some-> sq long)
+                :tenant tenant
+                :limit (coerce-limit limit)
+                :track (keyword (or track "entity"))}
+          rows (audit/since provider opts)]
+      (if sq (whole-changes provider opts rows) rows))))
 
 (defmethod execute-op "erase"
   [provider _ opts]

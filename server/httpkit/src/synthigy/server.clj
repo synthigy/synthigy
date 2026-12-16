@@ -233,9 +233,8 @@
   nil)
 
 (def max-body
-  "Largest request body http-kit accepts, in bytes; it holds every body in memory (default 25 MB)."
-  (or (some-> (env :synthigy-httpkit-max-body) str/trim not-empty parse-long)
-      (* 25 1024 1024)))
+  "Largest request body http-kit accepts, in bytes; it holds every body in memory."
+  (* 25 1024 1024))
 
 (defn start
   "Starts the http-kit HTTP server, replacing any running one."
@@ -259,17 +258,6 @@
      (log/info {:id ::http-started :data {:action :started :subject :http-server :host host :port port}}
                "HTTP server started")
      nil)))
-
-(defn -main
-  "Main entry point for the http-kit server."
-  [& _]
-  (try
-    (start)
-    (log/info {:id ::server-running :data {:action :ready :subject :http-server}}
-              "Synthigy http-kit server running. Press Ctrl+C to stop.")
-    (catch Throwable ex
-      (log/error! {:id ::server-start-failed :data {:action :starting :subject :http-server}} ex)
-      (System/exit 1))))
 
 (lifecycle/register-module!
  :synthigy/server

@@ -10,7 +10,7 @@ first superuser, Stop/Start/Restart, logs, versions and module health.
 
 ```clojure
 ;; deps.edn
-{:deps {com.synthigy/sqlite-bundle {:mvn/version "0.5.4"}}}
+{:deps {com.synthigy/sqlite-bundle {:mvn/version "0.7.0"}}}
 ```
 
 Register a patcho (`dev.gersak/patcho`) lifecycle module. Depend on
@@ -53,23 +53,28 @@ server, a scheduler — attaches the same context itself:
 (ns my.main
   (:gen-class)
   (:require
-   [synthigy.boot :as boot]
-   synthigy.core
-   synthigy.server
-   synthigy.server.console
+   [synthigy.main :as main]
    my.app))
 
-(def modules [:my/app :synthigy/console])
-
 (defn -main [& _]
-  (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(boot/stop! modules)))
-  (boot/start! modules)
-  @(promise))
+  (main/run (conj (main/profiles "full") :my/app)))
 ```
+
+`synthigy.main` loads the whole engine your bundle carries. Its `"full"`
+profile is the server, the console, Files and Apps; leave out what you do not
+want. `run` starts the list itself when it runs alone, and waits for the portal
+when the portal runs it (section 3), so one `-main` serves both. Build the jar
+AOT with `my.main` as its `Main-Class`.
 
 A module that fails to start does not stop the others. `boot/start!` starts
 every module it can, skips the ones that need the failed one, starts audit and
-logs, and then throws an error naming each module that did not start.
+logs, and then throws an error naming each module that did not start. When
+`run` starts the list itself, it lets that error out only if the first module,
+the server, did not start; a failure in a later module is logged and the engine
+runs without it.
+
+On SIGTERM or `System/exit` the modules stop in reverse order, then the
+database and the log store, within 8 seconds.
 
 Configuration is environment variables (`SYNTHIGY_SERVER_PORT`, ...). The
 SQLite files live in `$SYNTHIGY_HOME/db/`: `synthigy.db`, `audit.db` and
@@ -95,10 +100,6 @@ Put the jar and your modules in the project's `.synthigy/.env`:
 SYNTHIGY_BUNDLE=sqlite
 # absolute path
 SYNTHIGY_JAR=/abs/path/target/my-app.jar
-# namespaces to load, comma separated
-SYNTHIGY_REQUIRE=my.app
-# modules to start, comma separated
-SYNTHIGY_MODULES=:my/app,:synthigy/console
 ```
 
 A comment takes a line of its own: after a value, `#` is part of the value.
@@ -114,15 +115,9 @@ the portal asks for the first superuser. Without it, the portal opens its
 setup page, which shows your jar: pick the bundle the jar was built with,
 since the jar decides which database drivers exist.
 
-- `SYNTHIGY_MODULES` **replaces** the default start list (`:synthigy/server`,
-  `:synthigy/console`). Dependencies start on their own. List
-  `:synthigy/console` when your module does not depend on it and you want the
-  console at `/console`.
-- Unset, the engine starts the default list and your code is not loaded.
-- Stop stops the server and every listed module. Start brings them back.
-- The Engine panel shows the version your jar's engine reports and the state of
-  your modules. A namespace or module that fails to load is shown there with
-  its error. The other modules and the console still start, and the engine
-  stays up so you can fix `.env` and restart.
-- Your `-main` is not used here. The portal boots the engine itself and starts
-  your modules through the same lifecycle.
+- The portal runs your jar's `Main-Class` (`java -jar`). Your `-main` decides
+  what is loaded and started; nothing in `.env` adds to or replaces it.
+- Stop stops the engine process. Start runs your jar again.
+- The Engine panel shows the version your jar's engine reports and any module
+  that failed to start, with its error. The other modules and the console
+  still start, and the engine stays up so you can fix it and restart.

@@ -191,20 +191,22 @@
   analysis)
 
 (defn default-owner
-  "Make the principal the Owner of each App it creates with neither Owner nor Owner Group."
+  "Make the principal the Owner of each App it creates with neither Owner nor owner groups."
   [analysis]
   (let [me (daccess/principal-eid)
         table (table-of :apps/app)
-        owned (set (for [[_ ends] (:reference analysis)
-                         [t tmp attr] ends
-                         :when (and (= t table) (#{:owner :owner_group} attr))]
-                     tmp))]
+        owned (into (set (for [[_ ends] (:reference analysis)
+                               [t tmp attr] ends
+                               :when (and (= t table) (= :owner attr))]
+                           tmp))
+                    (map first)
+                    (link-ends analysis :apps/app->owner-groups table))]
     (if (or (dataset/engine-write?) (nil? me) (empty? (get-in analysis [:entity table])))
       analysis
       (update-in analysis [:entity table]
                  (fn [rows]
                    (reduce-kv (fn [rows tmp row]
-                                (if (or (owned tmp) (contains? row :owner) (contains? row :owner_group)
+                                (if (or (owned tmp) (contains? row :owner)
                                         (stored-xid :apps/app row [:name]))
                                   rows
                                   (assoc-in rows [tmp :owner] me)))
@@ -222,19 +224,43 @@
 (defn deployer-of? [app-xid] (listed? :apps/app app-xid :deployers))
 
 (defn owner-of?
-  "Whether the principal owns the App: superuser, its Owner, or in its Owner Group."
+  "Whether the principal owns the App: superuser, its Owner, or in one of its owner groups."
   [app-xid]
   (or (access/superuser?)
       (let [me (daccess/principal-eid)
-            {:keys [owner owner_group]} (access/with-principal nil
-                                          (dataset/get-entity :apps/app {:xid app-xid}
-                                                              {:owner [{:selections {:_eid nil}}]
-                                                               :owner_group [{:selections {:_eid nil}}]}))]
+            {:keys [owner owner_groups]} (access/with-principal nil
+                                           (dataset/get-entity :apps/app {:xid app-xid}
+                                                               {:owner [{:selections {:_eid nil}}]
+                                                                :owner_groups [{:selections {:_eid nil}}]}))]
         (boolean (or (and me (= me (:_eid owner)))
-                     (contains? (set (daccess/group-eids)) (:_eid owner_group)))))))
+                     (some (set (daccess/group-eids)) (map :_eid owner_groups)))))))
 
 (defmethod enhance/write [Object (id/entity :apps/app :xid)] [_ _ analysis _]
   (-> analysis assert-client-app-links! default-owner))
+
+(defn linked-clients
+  "Tmp id of each row the write links to an App through `relation`, to that App's xid."
+  [analysis relation]
+  (let [client-table (table-of :iam/app)]
+    (into {} (for [[c other] (link-ends analysis relation client-table)
+                   :let [cx (get-in analysis [:entity client-table c :xid])]
+                   :when cx]
+               [other cx]))))
+
+(defn written-sandboxes
+  "App xid to the sandbox type this write gives it, for each configuration row the write sets one on."
+  [analysis]
+  (when-let [table (table-of :apps/configuration)]
+    (let [k (id/key)
+          linked (linked-clients analysis :apps/app->configuration)]
+      (into {} (for [[tmp row] (get-in analysis [:entity table])
+                     :when (contains? row :sandbox_type)
+                     :let [cx (or (linked tmp)
+                                  (when-let [x (get row k)]
+                                    (get-in (access/with-principal nil (dataset/get-entity :apps/configuration {k x} {:app [{:selections {:xid nil}}]}))
+                                            [:app :xid])))]
+                     :when cx]
+                 [cx (some-> (:sandbox_type row) name)])))))
 
 (def hostname-shape #"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 
@@ -242,7 +268,7 @@
 
 (defn hostname-problem
   "Why a hostname row cannot be the client's: a name the engine would refuse, a second name for a tenant, or one that collides with another App's names; nil when it can."
-  [client-xid row-xid n custom]
+  [client-xid row-xid n custom {:keys [tenant siblings]}]
   (when-let [apps (try (deploy/apps-domain) (catch Exception _ nil))]
     (let [engine (deploy/box-host)]
       (try
@@ -252,8 +278,10 @@
                         (dataset/search-entity :iam/app nil {:xid nil :name nil
                                                              :configuration [{:selections {:sandbox_type nil}}]
                                                              :hostnames [{:selections {:xid nil :name nil :custom nil}}]}))
-              me (some #(when (= client-xid (:xid %)) %) clients)]
-          (if (and (tenant? me) (some #(and (not= row-xid (:xid %)) (not= n (:name %))) (:hostnames me)))
+              me (some #(when (= client-xid (:xid %)) %) clients)
+              tenant (if (some? tenant) tenant (tenant? me))]
+          (if (and tenant (or (some #(and (not= row-xid (:xid %)) (not= n (:name %))) (:hostnames me))
+                              (some #(not= n %) siblings)))
             ["HOSTNAME_REFUSED" "A relaxed App (a tenant) answers on one hostname: change the one it has"]
             (first
              (for [c clients :when (not= client-xid (:xid c))
@@ -263,7 +291,7 @@
                    :let [why (cond
                                (= f full) (str full " is already the hostname of App " (:name c))
                                (and (tenant? c) (str/ends-with? full (str "." f))) (str full " is inside the names of tenant " (:name c))
-                               (and (tenant? me) (str/ends-with? f (str "." full))) (str "a tenant at " full " would take " f " of App " (:name c)))]
+                               (and tenant (str/ends-with? f (str "." full))) (str "a tenant at " full " would take " f " of App " (:name c)))]
                    :when why]
                ["HOSTNAME_TAKEN" why]))))
         (catch clojure.lang.ExceptionInfo e
@@ -288,23 +316,41 @@
           (throw (ex-info "A hostname goes only to an App you may change"
                           {:code "ROW_FORBIDDEN" :rule "apps_hostname" :client xid})))
         (let [k (id/key)
-              linked (into {} (for [[c h] (link-ends analysis :apps/app->hostnames client-table)
-                                    :let [cx (get-in analysis [:entity client-table c :xid])]
-                                    :when cx]
-                                [h cx]))]
-          (doseq [[tmp row] (get-in analysis [:entity table])
-                  :when (or (contains? row :name) (contains? row :custom) (linked tmp))
-                  :let [x (get row k)
-                        stored (when x (access/with-principal nil
-                                         (dataset/get-entity :apps/hostname {k x} {:name nil :custom nil :app [{:selections {:xid nil}}]})))
-                        cx (or (linked tmp) (get-in stored [:app :xid]))
-                        n (if (contains? row :name) (:name row) (:name stored))
-                        custom (if (contains? row :custom) (:custom row) (:custom stored))]
-                  :when (and cx (string? n))
-                  :let [[code why] (hostname-problem cx x n custom)]
+              linked (linked-clients analysis :apps/app->hostnames)
+              sandboxes (written-sandboxes analysis)
+              rows (vec (for [[tmp row] (get-in analysis [:entity table])
+                              :when (or (contains? row :name) (contains? row :custom) (linked tmp))
+                              :let [x (get row k)
+                                    stored (when x (access/with-principal nil
+                                                     (dataset/get-entity :apps/hostname {k x} {:name nil :custom nil :app [{:selections {:xid nil}}]})))
+                                    cx (or (linked tmp) (get-in stored [:app :xid]))
+                                    n (if (contains? row :name) (:name row) (:name stored))
+                                    custom (if (contains? row :custom) (:custom row) (:custom stored))]
+                              :when (and cx (string? n))]
+                          {:tmp tmp :xid x :cx cx :name n :custom custom}))]
+          (doseq [{:keys [tmp xid cx custom] n :name} rows
+                  :let [[code why] (hostname-problem cx xid n custom
+                                                     {:tenant (when (contains? sandboxes cx) (= "relaxed" (sandboxes cx)))
+                                                      :siblings (keep #(when (and (= cx (:cx %)) (not= tmp (:tmp %))) (:name %)) rows)})]
                   :when why]
             (throw (ex-info why {:code code :rule "apps_hostname" :name n})))))))
   analysis)
+
+(defn assert-tenant-flip!
+  "Refuse making an App a tenant while its stored hostnames are more than one, or overlap another App's names."
+  [analysis]
+  (when-not (dataset/engine-write?)
+    (doseq [[cx sandbox] (written-sandboxes analysis)
+            :when (= "relaxed" sandbox)
+            {:keys [xid custom] n :name} (:hostnames (access/with-principal nil
+                                                    (dataset/get-entity :iam/app {:xid cx} {:hostnames [{:selections {:xid nil :name nil :custom nil}}]})))
+            :let [[code why] (hostname-problem cx xid n custom {:tenant true})]
+            :when why]
+      (throw (ex-info why {:code code :rule "apps_hostname" :name n}))))
+  analysis)
+
+(defmethod enhance/write [Object (id/entity :apps/configuration :xid)] [_ _ analysis _]
+  (assert-tenant-flip! analysis))
 
 (defmethod enhance/write [Object (id/entity :apps/hostname :xid)] [_ _ analysis _]
   (assert-hostname-write! analysis))

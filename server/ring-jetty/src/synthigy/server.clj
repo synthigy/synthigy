@@ -231,16 +231,6 @@
                "HTTP server started")
      nil)))
 
-(defn -main
-  [& _]
-  (try
-    (start)
-    (log/info {:id ::server-running :data {:action :ready :subject :http-server}}
-              "Synthigy ring-jetty server running. Press Ctrl+C to stop.")
-    (catch Throwable ex
-      (log/error! {:id ::server-start-failed :data {:action :starting :subject :http-server}} ex)
-      (System/exit 1))))
-
 (lifecycle/register-module!
   :synthigy/server
   {:headline true

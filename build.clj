@@ -11,7 +11,7 @@
 
 (ns build
   "Uberjar for a chosen backend combo. Combo via SYNTHIGY_COMBO env,
-   e.g. SYNTHIGY_COMBO=engine-sqlite:audit-sqlite:log-sqlite:server-enso:server-console. Default build bundles
+   e.g. SYNTHIGY_COMBO=engine-sqlite:audit-sqlite:log-sqlite:server-enso:server-console:server-main. Default build bundles
    sources (no AOT). SYNTHIGY_AOT=true compiles every local namespace and
    strips local .clj/.cljc/.cljs from the jar — bytecode-only service
    artifact for GitHub releases; source publishing is Clojars, not this."
@@ -39,7 +39,7 @@
   [dir]
   (b/copy-dir {:src-dirs ["docs"] :target-dir (str dir "/synthigy/docs") :include "*.md"}))
 
-(def combo (or (System/getenv "SYNTHIGY_COMBO") "engine-postgres:audit-postgres:log-sqlite:server-enso:server-console"))
+(def combo (or (System/getenv "SYNTHIGY_COMBO") "engine-postgres:audit-postgres:log-sqlite:server-enso:server-console:server-main"))
 (def aot? (= "true" (System/getenv "SYNTHIGY_AOT")))
 (def compile-opts {:direct-linking (= "true" (System/getenv "SYNTHIGY_DIRECT_LINKING"))})
 (def aliases (mapv keyword (str/split combo #":")))
@@ -61,14 +61,15 @@
     (copy-docs! class-dir)
     (when-let [v (System/getenv "SYNTHIGY_VERSION")]
       (b/write-file {:path (str class-dir "/synthigy/VERSION") :string v}))
-    (when aot?
-      (let [nses (remove no-aot (mapcat #(find/find-namespaces-in-dir (java.io.File. ^String %)) dirs))]
-        (b/compile-clj {:basis basis :class-dir class-dir :ns-compile (vec nses) :compile-opts compile-opts})))
-    ;; :local/root lib sources enter via b/uber, not copy-dir — any local
-    ;; lib outside the synthigy/patcho packages needs its own exclude here
-    (b/uber {:class-dir class-dir :uber-file uber-file :basis basis
-             :exclude (cond-> [never-ship]
-                        aot? (conj "(?:synthigy|patcho)/.*\\.clj[cs]?"))})
+    (let [nses (when aot? (vec (remove no-aot (mapcat #(find/find-namespaces-in-dir (java.io.File. ^String %)) dirs))))]
+      (when aot?
+        (b/compile-clj {:basis basis :class-dir class-dir :ns-compile nses :compile-opts compile-opts}))
+      ;; :local/root lib sources enter via b/uber, not copy-dir — any local
+      ;; lib outside the synthigy/patcho packages needs its own exclude here
+      (b/uber (cond-> {:class-dir class-dir :uber-file uber-file :basis basis
+                       :exclude (cond-> [never-ship]
+                                  aot? (conj "(?:synthigy|patcho)/.*\\.clj[cs]?"))}
+                (some #{'synthigy.main} nses) (assoc :main 'synthigy.main))))
     (println "Built" uber-file (if aot? "(AOT)" "(source)"))))
 
 ;; --- modular build: core + one jar per module ------------------------------
@@ -79,7 +80,7 @@
 ;; core (base :paths — the engine, see deps.edn) has NOTHING baked in beyond
 ;; itself. Everything else composes on top, one strict layer at a time:
 ;;
-;;   core -> server-oauth -> server-core -> {server-enso, server-console}
+;;   core -> server-oauth -> server-core -> {server-enso, server-console} -> server-main
 ;;
 ;; Each module is compiled with the PREVIOUS layer's class dir staged in, and
 ;; ships only what it added (`purge-foreign!`). server-oauth depends on core
@@ -120,6 +121,8 @@
 (def server-aliases [:server-oauth :server-core])
 (def leaf-aliases (into [:server-console]
                         (remove unshipped (map #(module-alias "server" %) (filter adapter? (impls "server"))))))
+(def main-aliases [:server-main])
+(def main-witnesses [:server-enso :server-console])
 (def core-aliases [])
 
 (defn check-layout!
@@ -146,7 +149,7 @@
 (defn check-layout [_]
   (check-layout!)
   (println "module layout ok:" (pr-str {:engine db-aliases :audit audit-aliases :log log-aliases
-                                        :lib lib-aliases :server (into server-aliases leaf-aliases)})))
+                                        :lib lib-aliases :server (-> server-aliases (into leaf-aliases) (into main-aliases))})))
 
 ;; Each dimension's modules ship one shadowed namespace set: the engine
 ;; modules synthigy.core + synthigy.iam.audit, the audit modules synthigy.audit,
@@ -338,12 +341,14 @@
         server-dirs (remove below-server (dirs-of server-basis))
         server-libs (remove (set (concat core-libs oauth-libs)) (keys (:libs server-basis)))
         excl (set (concat core-dirs oauth-dirs server-dirs))
-        leaf (into {} (for [a leaf-aliases]
-                        (let [bs  (b/create-basis {:aliases (into core-aliases (conj server-aliases a))})
-                              cbs (b/create-basis {:aliases (into core-aliases (concat server-aliases [a] witness-aliases))})]
-                          [a {:basis bs :compile-basis cbs
-                              :dirs (remove excl (dirs-of bs))
-                              :libs (remove (set (concat core-libs oauth-libs server-libs)) (keys (:libs bs)))}])))
+        above-server (fn [a witnesses]
+                       (let [bs  (b/create-basis {:aliases (into core-aliases (conj server-aliases a))})
+                             cbs (b/create-basis {:aliases (into core-aliases (concat server-aliases witnesses [a] witness-aliases))})]
+                         [a {:basis bs :compile-basis cbs
+                             :dirs (remove excl (dirs-of bs))
+                             :libs (remove (set (concat core-libs oauth-libs server-libs)) (keys (:libs bs)))}]))
+        leaf (into {} (for [a leaf-aliases] (above-server a [])))
+        top (into {} (for [a main-aliases] (above-server a main-witnesses)))
         ;; a lib two db/obs drivers both need (HikariCP: postgres+sqlite)
         ;; would be duplicated on the classpath — it belongs to core instead.
         ;; NOT extended to the server unit / httpkit / console: those are
@@ -377,14 +382,14 @@
         (build-module a dirs (remove shared libs) compile-basis basis core-cd))
       (build-module :server-oauth oauth-dirs oauth-libs oauth-compile-basis oauth-basis core-cd)
       (build-module :server-core server-dirs server-libs server-compile-basis server-basis oauth-cd)
-      (doseq [[a {:keys [dirs libs compile-basis basis]}] leaf]
+      (doseq [[a {:keys [dirs libs compile-basis basis]}] (concat leaf top)]
         (build-module a dirs libs compile-basis basis server-cd))
       (println "\nshared->core:" (pr-str (vec shared)))
       (doseq [[a {:keys [libs]}] db+obs]
         (println (format "  %-16s libs: %s" (name a) (pr-str (vec (remove shared libs))))))
       (println (format "  %-16s libs: %s" "server-oauth" (pr-str (vec oauth-libs))))
       (println (format "  %-16s libs: %s" "server-core" (pr-str (vec server-libs))))
-      (doseq [[a {:keys [libs]}] leaf]
+      (doseq [[a {:keys [libs]}] (concat leaf top)]
         (println (format "  %-16s libs: %s" (name a) (pr-str (vec libs)))))
       (println "core entries:" (count core-entries)))))
 

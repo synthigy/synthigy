@@ -71,6 +71,9 @@
 (defrelation :apps/client->operators
   :euuid #uuid "e956d680-786a-47ed-8d35-961bd40d3070" :xid "VpCMdjdLwW8UL2SkHicVQ3")
 
+(defrelation :apps/app->owner-groups
+  :euuid #uuid "fdd740d5-5c57-4620-96f4-44bfdce50206" :xid "YM2kb2KU6nAFxicJY698wX")
+
 (defrelation :apps/app->deployers
   :euuid #uuid "514ee7b9-c68a-4316-81bd-a8eef308a2c7" :xid "B3LXHz1ah4RdMbaMH7j26J")
 

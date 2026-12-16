@@ -46,6 +46,15 @@
   (with-open [st (.createStatement c)]
     (doseq [^String s sqls] (.execute st s))))
 
+(defn add-via-client!
+  [^Connection c]
+  (doseq [table ["audit_entity" "audit_relation"]]
+    (let [cols (with-open [st (.createStatement c)
+                           rs (.executeQuery st (str "PRAGMA table_info(" table ")"))]
+                 (loop [acc #{}] (if (.next rs) (recur (conj acc (.getString rs "name"))) acc)))]
+      (when-not (cols "via_client")
+        (exec! c (str "ALTER TABLE " table " ADD COLUMN via_client TEXT"))))))
+
 (defn open! ^Connection [^String url]
   (let [c (DriverManager/getConnection url)]
     (exec! c "PRAGMA busy_timeout = 30000" "PRAGMA synchronous = NORMAL")
@@ -99,7 +108,8 @@
       request_id    TEXT,
       scope_xid     TEXT,
       txid          TEXT,
-      seq           INTEGER)"
+      seq           INTEGER,
+      via_client    TEXT)"
    "CREATE TABLE IF NOT EXISTS audit_relation (
       ts            INTEGER,
       tenant_xid    TEXT,
@@ -111,7 +121,8 @@
       request_id    TEXT,
       scope_xid     TEXT,
       txid          TEXT,
-      seq           INTEGER)"
+      seq           INTEGER,
+      via_client    TEXT)"
    "CREATE INDEX IF NOT EXISTS audit_entity_record_ts ON audit_entity(record_xid, ts)"
    "CREATE INDEX IF NOT EXISTS audit_entity_seq ON audit_entity(seq)"
    "CREATE INDEX IF NOT EXISTS audit_entity_ts ON audit_entity(ts)"
@@ -128,7 +139,7 @@
   "Insert rows in one transaction, first deleting the batch's seq range so a retried batch stays idempotent."
   [^Connection c table rows]
   (when (seq rows)
-    (let [seqs (keep peek rows)]
+    (let [seqs (keep policy/row-seq rows)]
       (locking c
         (.setAutoCommit c false)
         (try
@@ -168,7 +179,8 @@
    :actor         (.getString rs "actor_xid")
    :request       (.getString rs "request_id")
    :scope         (.getString rs "scope_xid")
-   :txid          (.getString rs "txid")})
+   :txid          (.getString rs "txid")
+   :via-client (.getString rs "via_client")})
 
 (defn read-relation-event [^ResultSet rs]
   {:track        :relation
@@ -182,7 +194,8 @@
    :actor        (.getString rs "actor_xid")
    :request      (.getString rs "request_id")
    :scope        (.getString rs "scope_xid")
-   :txid         (.getString rs "txid")})
+   :txid         (.getString rs "txid")
+   :via-client (.getString rs "via_client")})
 
 (defn compile-where [track {:keys [record-xid between cursor seq tenant]}]
   (let [parts (cond-> []
@@ -286,6 +299,7 @@
   (let [url    (jdbc-url path)
         writer (open! url)]
     (apply exec! writer schema-ddl)
+    (add-via-client! writer)
     (->SQLiteAudit writer url)))
 
 (defn close-provider! [{:keys [^Connection writer]}]

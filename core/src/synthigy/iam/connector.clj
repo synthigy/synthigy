@@ -13,6 +13,8 @@
   "Pluggable credential-verification chain for OAuth login."
   (:require
    [synthigy.log :as log]
+   [synthigy.log.query :as log.query]
+   [synthigy.log.store.protocol :as log.store]
    [synthigy.dataset :as dataset]
    [synthigy.dataset.id :as id]
    [synthigy.iam :as iam]
@@ -22,7 +24,7 @@
    [java.net URI]
    [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
    [java.nio.charset StandardCharsets]
-   [java.time Duration]
+   [java.time Duration Instant]
    [java.util Base64]
    [javax.crypto Mac]
    [javax.crypto.spec SecretKeySpec]))
@@ -300,18 +302,58 @@
                         ex)
             nil)))))
 
+(def failure-window "15m")
+(def max-failures-per-user-ip 5)
+(def max-failures-per-ip 30)
+
+(defn record-failure!
+  "Write a failed password check straight to the log store, past every routing filter."
+  [username ip]
+  (some-> log.store/*log-store*
+          (log.store/write-signal!
+           {:id ::credentials-failed :level :warn :ns (str *ns*) :inst (Instant/now)
+            :msg_ "Password check failed" :ip ip
+            :ctx {:request-id (log/request-id)}
+            :data {:action :rejected :subject :iam-connector :username username}}))
+  nil)
+
+(defn failures [where]
+  (log.query/query {:where (assoc where :id "synthigy.iam.connector/credentials-failed")
+                    :since failure-window
+                    :count? true}))
+
+(defn throttled?
+  "True when `ip` has failed too often, for `username` or overall; an unreadable store slows the check instead."
+  [username ip]
+  (try
+    (or (>= (failures {:ip ip [:data :username] username}) max-failures-per-user-ip)
+        (>= (failures {:ip ip}) max-failures-per-ip))
+    (catch Throwable t
+      (log/warn {:id ::throttle-store-unreadable
+                 :data {:action :degraded :subject :iam-connector :error (.getMessage t)}}
+                "Log store unreadable; slowing password checks")
+      (Thread/sleep 1000)
+      false)))
+
 (defn authenticate
   "Run the configured chain against `creds`; on success returns the local user
    record (JIT-created on first login via an external connector), nil on any
-   failure."
-  [creds]
-  (let [chain (if *credentials-provider*
-                (-list-chain *credentials-provider*)
-                default-chain)
-        result (run-chain chain creds)]
-    (when (:ok result)
-      (some-> (ensure-local-user (:user result))
-              (dissoc :password)))))
+   failure or while the caller's address is throttled."
+  [{:keys [username] :as creds}]
+  (let [ip (log/request-ip)]
+    (if (and ip (throttled? username ip))
+      (do (log/warn {:id ::credentials-throttled
+                     :data {:action :refused :subject :iam-connector :username username :ip ip}}
+                    "Password check refused: too many failures")
+          nil)
+      (let [chain (if *credentials-provider*
+                    (-list-chain *credentials-provider*)
+                    default-chain)
+            result (run-chain chain creds)]
+        (if (:ok result)
+          (some-> (ensure-local-user (:user result))
+                  (dissoc :password))
+          (record-failure! username ip))))))
 
 ;; =============================================================================
 ;; MemoryCredentialsProvider — in-process default for tests / REPL / single-node

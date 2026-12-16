@@ -253,22 +253,25 @@
 
 (defn purge-sessions
   []
-  (dataset/purge-entity
-    (id/entity :oauth/session)
-    nil
-    {(id/key) nil
-     :access_tokens [{:selections {(id/key) nil}}]
-     :refresh_tokens [{:selections {(id/key) nil}}]}))
+  (dataset/with-every-row
+    (dataset/purge-entity
+      (id/entity :oauth/session)
+      nil
+      {(id/key) nil
+       :access_tokens [{:selections {(id/key) nil}}]
+       :refresh_tokens [{:selections {(id/key) nil}}]})))
 
 (defn purge-tokens
   []
-  (dataset/purge-entity (id/entity :oauth/access-token) nil {(id/key) nil})
-  (dataset/purge-entity (id/entity :oauth/refresh-token) nil {(id/key) nil}))
+  (dataset/with-every-row
+    (dataset/purge-entity (id/entity :oauth/access-token) nil {(id/key) nil})
+    (dataset/purge-entity (id/entity :oauth/refresh-token) nil {(id/key) nil})))
 
 (defn purge-codes
   []
-  (dataset/purge-entity (id/entity :oauth/authorization-code) nil {:code nil})
-  (dataset/purge-entity (id/entity :oauth/device-code) nil {:device_code nil}))
+  (dataset/with-every-row
+    (dataset/purge-entity (id/entity :oauth/authorization-code) nil {:code nil})
+    (dataset/purge-entity (id/entity :oauth/device-code) nil {:device_code nil})))
 
 (defn start
   []

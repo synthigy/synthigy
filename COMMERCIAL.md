@@ -52,12 +52,15 @@ the same amounts in USD.
 
 **Enterprise — you run Synthigy for your own organisation.**
 
-- **EUR 15,000 per production deployment per year.** A production deployment
-  is one Synthigy installation serving production traffic under its own root
-  URL: single node, PostgreSQL or SQLite. Non-production deployments are free.
-- Licensed modules start at their default limits. Higher limits, additional
-  nodes, robotics and premium support (SLA, named contact, negotiated terms)
-  are priced on top.
+- **Licenses start at EUR 25,000 a year per production deployment.** A
+  production deployment is one Synthigy installation serving production
+  traffic under its own root URL, PostgreSQL or SQLite. Non-production
+  deployments are free.
+- No limits on users, data or anything else.
+- High availability and more complex deployments cost more: **HA starts at
+  EUR 40,000 a year** per deployment. Premium support (SLA, named contact,
+  negotiated terms) is priced on top.
+- Future modules carry their own license.
 - An integrator licenses each deployment it runs for a client over EUR 3M.
 - The modeler is included for your own use. Offering it to third parties
   (white-label) is agreed separately.

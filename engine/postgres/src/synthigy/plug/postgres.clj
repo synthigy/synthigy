@@ -68,6 +68,7 @@
                 'to_xid',       n.to_xid,
                 'tenant_xid',   NULLIF(current_setting('synthigy.tenant_xid', true), ''),
                 'actor_xid',    NULLIF(current_setting('synthigy.actor_xid',  true), ''),
+                'via_client',    NULLIF(current_setting('synthigy.via_client', true), ''),
                 'request_id',   NULLIF(current_setting('synthigy.request_id', true), ''),
                 'scope_xid',    NULLIF(current_setting('synthigy.scope_xid',  true), ''),
                 'txid',         txid_current())
@@ -88,6 +89,7 @@
                 'to_xid',       o.to_xid,
                 'tenant_xid',   NULLIF(current_setting('synthigy.tenant_xid', true), ''),
                 'actor_xid',    NULLIF(current_setting('synthigy.actor_xid',  true), ''),
+                'via_client',    NULLIF(current_setting('synthigy.via_client', true), ''),
                 'request_id',   NULLIF(current_setting('synthigy.request_id', true), ''),
                 'scope_xid',    NULLIF(current_setting('synthigy.scope_xid',  true), ''),
                 'txid',         txid_current())
@@ -418,6 +420,7 @@
              'audit',      %s,
              'tenant_xid', NULLIF(current_setting('synthigy.tenant_xid', true), ''),
              'actor_xid',  NULLIF(current_setting('synthigy.actor_xid',  true), ''),
+             'via_client',  NULLIF(current_setting('synthigy.via_client', true), ''),
              'request_id', NULLIF(current_setting('synthigy.request_id', true), ''),
              'scope_xid',  NULLIF(current_setting('synthigy.scope_xid',  true), ''),
              'txid',       txid_current(),
@@ -433,6 +436,7 @@
              'audit',      %s,
              'tenant_xid', NULLIF(current_setting('synthigy.tenant_xid', true), ''),
              'actor_xid',  NULLIF(current_setting('synthigy.actor_xid',  true), ''),
+             'via_client',  NULLIF(current_setting('synthigy.via_client', true), ''),
              'request_id', NULLIF(current_setting('synthigy.request_id', true), ''),
              'scope_xid',  NULLIF(current_setting('synthigy.scope_xid',  true), ''),
              'txid',       txid_current(),
@@ -450,6 +454,7 @@
              'audit',      %s,
              'tenant_xid', NULLIF(current_setting('synthigy.tenant_xid', true), ''),
              'actor_xid',  NULLIF(current_setting('synthigy.actor_xid',  true), ''),
+             'via_client',  NULLIF(current_setting('synthigy.via_client', true), ''),
              'request_id', NULLIF(current_setting('synthigy.request_id', true), ''),
              'scope_xid',  NULLIF(current_setting('synthigy.scope_xid',  true), ''),
              'txid',       txid_current(),
@@ -497,6 +502,7 @@
                     :to-xid   (id/coerce-stored-id (:to_xid data))
                     :tenant   (id/coerce-stored-id (:tenant_xid data))
                     :actor    (id/coerce-stored-id (:actor_xid data))
+                    :via-client (:via_client data)
                     :request  (:request_id data)
                     :scope    (id/coerce-stored-id (:scope_xid data))
                     :txid     (:txid data)}}}))
@@ -512,6 +518,7 @@
                     :entity-xid entity-xid
                     :tenant     (id/coerce-stored-id (:tenant_xid data))
                     :actor      (id/coerce-stored-id (:actor_xid data))
+                    :via-client (:via_client data)
                     :request    (:request_id data)
                     :scope      (id/coerce-stored-id (:scope_xid data))
                     :txid       (:txid data)
@@ -858,10 +865,12 @@
   (let [principal (access/current-principal)]
     (jdbc/execute! tx
                    [(str "SELECT set_config('synthigy.actor_xid', ?, true),"
+                         " set_config('synthigy.via_client', ?, true),"
                          " set_config('synthigy.request_id', ?, true),"
                          " set_config('synthigy.scope_xid', ?, true),"
                          " set_config('synthigy.lock_op', ?, true)")
                     (some-> principal :xid str)
+                    (:via-client principal)
                     (log/request-id)
                     (some-> principal :scope-xid str)
                     (if lock/*op* "on" "")]))

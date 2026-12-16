@@ -33,5 +33,4 @@
      (ex-info
       (str "Entity " entity-id " not found in deployed schema")
       {:type ::entity-not-found
-       :entity entity-id
-       :available (keys @_deployed-schema)}))))
+       :entity entity-id}))))

@@ -1634,6 +1634,9 @@
       offset (str "LIMIT -1 OFFSET " (long offset))
       :else ""))
 
+  (in-subquery-expr [_db column subquery]
+    (str column " in (" subquery ")"))
+
   (placeholder-for-type [_db _field-type]
     "?")
 

@@ -26,14 +26,14 @@
 (defn ->instant ^Instant [x]
   (when (some? x) (timestamp/->instant x)))
 
-(defn entity-event [[ts tenant record entity attribute value op actor request scope txid sq]]
+(defn entity-event [[ts tenant record entity attribute value op actor request scope txid sq via]]
   {:track :entity :seq sq :ts ts :tenant-xid tenant :record-xid record :entity-xid entity
    :attribute-xid attribute :value (json/read-str value) :op op :actor actor :request request
-   :scope scope :txid (policy/str-or-nil txid)})
+   :scope scope :txid (policy/str-or-nil txid) :via-client via})
 
-(defn relation-event [[ts tenant relation from to op actor request scope txid sq]]
+(defn relation-event [[ts tenant relation from to op actor request scope txid sq via]]
   {:track :relation :seq sq :ts ts :tenant-xid tenant :relation-xid relation :from-xid from
-   :to-xid to :op op :actor actor :request request :scope scope :txid (policy/str-or-nil txid)})
+   :to-xid to :op op :actor actor :request request :scope scope :txid (policy/str-or-nil txid) :via-client via})
 
 (defn keep-newest [rows size]
   (let [n (count rows)]

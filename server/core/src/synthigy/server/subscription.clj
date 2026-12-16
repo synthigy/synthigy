@@ -25,6 +25,7 @@
    [synthigy.json :as json]
    [synthigy.engine.subscription :as trans]
    [synthigy.oauth.authentication :as auth]
+   [synthigy.oauth.core :as oauth]
    [synthigy.traffic :as traffic]
    [synthigy.engine :as engine]
    [synthigy.server.data :as data]
@@ -138,13 +139,17 @@
                  (nil? (:resyncs d))    (assoc :resyncs  (atom 0)))))
       (get-in [identity-key :data :batch-chan])))
 
+(defn data-records
+  [identity-key]
+  (apply set/union #{} (vals (get-in @subscriptions-state [identity-key :data :records]))))
+
 (defn flag-data-lagged! [identity-key]
   (some-> (get-in @subscriptions-state [identity-key :data :lagged]) (reset! true)))
 
 (defn collect-data-interest
   "Compute the plug interest descriptor from the identity's current :data state."
   [identity-key]
-  (let [records (get-in @subscriptions-state [identity-key :data :records])
+  (let [records (data-records identity-key)
         ops     (get-in @subscriptions-state [identity-key :data :operations])
         ops-set (when (seq ops)
                   (set (mapcat (fn [op]
@@ -224,29 +229,36 @@
         (throw (ex-info "`records` must be a non-empty array of xid strings"
                         {:code "EMPTY_RECORDS"})))
       {:records    records
-       :operations operations})))
+       :operations operations
+       :sid        (let [sid (get item "acting_sid" (get item :acting_sid))]
+                     (when-let [{:keys [message code]} (data/acting-sid-violation sid)]
+                       (throw (ex-info message {:code code})))
+                     sid)})))
 
 (defn coalesce-loop!
   "Per-identity go-loop draining batch-chan, batching for 100ms, translating +
-   coalescing by coalesce-key-fn, then fanning out."
-  [identity-key loop-kind batch-chan translate-fn coalesce-key-fn]
-  (when-let [token (claim-loop! identity-key loop-kind)]
-    (async/go-loop []
-      (if-let [first-env (async/<! batch-chan)]
-        (let [batch (loop [batch [first-env]]
-                      (let [[val port] (async/alts! [batch-chan (async/timeout 100)])]
-                        (if (and val (= port batch-chan))
-                          (recur (conj batch val))
-                          batch)))
-              translated (into [] (keep translate-fn) batch)
-              coalesced  (->> translated
-                              (group-by coalesce-key-fn)
-                              (vals)
-                              (mapv last))]
-          (when (seq coalesced)
-            (fan-out! identity-key coalesced))
-          (recur))
-        (end-loop! identity-key loop-kind token)))))
+   coalescing by coalesce-key-fn (merge-fn folds each group, default last), then fanning out."
+  ([identity-key loop-kind batch-chan translate-fn coalesce-key-fn]
+   (coalesce-loop! identity-key loop-kind batch-chan translate-fn coalesce-key-fn last))
+  ([identity-key loop-kind batch-chan translate-fn coalesce-key-fn merge-fn]
+   (when-let [token (claim-loop! identity-key loop-kind)]
+     (async/go-loop []
+       (if-let [first-env (async/<! batch-chan)]
+         (let [window (async/timeout 100)
+               batch (loop [batch [first-env]]
+                       (let [[val port] (async/alts! [batch-chan window])]
+                         (if (and val (= port batch-chan))
+                           (recur (conj batch val))
+                           batch)))
+               translated (into [] (keep translate-fn) batch)
+               coalesced  (->> translated
+                               (group-by coalesce-key-fn)
+                               (vals)
+                               (mapv merge-fn))]
+           (when (seq coalesced)
+             (fan-out! identity-key coalesced))
+           (recur))
+         (end-loop! identity-key loop-kind token))))))
 
 (defn ensure-track-batch-chan!
   "Per-identity sliding channel for track-key (:entity or :relation)."
@@ -285,14 +297,21 @@
       (delta/unsubscribe! sub-key))))
 
 (defn translate-entity-delta
-  "Stripped SSE shape for entity pokes: {type entity ts} only; entity echoes the
+  "Stripped SSE shape for entity pokes: {type entity ts operations} only; entity echoes the
    client's verbatim original string via name-by-xid."
   [{:keys [delta]} name-by-xid]
   (when-let [client-name (get name-by-xid (-> delta :data :entity-xid))]
     {:event "data"
      :data  {:type   "entity/touched"
              :entity client-name
-             :ts     (-> delta :data :ts)}}))
+             :ts     (-> delta :data :ts)
+             :operations [(name (:type delta))]}}))
+
+(defn merge-entity-pokes
+  "One poke per entity per window, carrying the union of the operations it folded."
+  [pokes]
+  (assoc-in (last pokes) [:data :operations]
+            (into [] (sort (into #{} (mapcat #(get-in % [:data :operations])) pokes)))))
 
 (defn translate-relation-delta
   "Stripped SSE shape for relation pokes: {type relation ts} only."
@@ -311,7 +330,7 @@
                       env
                       (get-in @subscriptions-state [identity-key :entity :name-by-xid])))]
     (coalesce-loop! identity-key :entity batch-chan
-                    translate (comp :entity :data))))
+                    translate (comp :entity :data) merge-entity-pokes)))
 
 (defn ensure-relation-delta-loop!
   [identity-key]
@@ -324,10 +343,10 @@
                     translate (comp :relation :data))))
 
 (defn apply-data-track
-  [state identity-key validated records ops]
-  (if (seq validated)
+  [state identity-key live? records-by-sid ops]
+  (if live?
     (-> state
-        (assoc-in [identity-key :data :records]    records)
+        (assoc-in [identity-key :data :records]    records-by-sid)
         (assoc-in [identity-key :data :operations] ops))
     (cond-> state
       (get-in state [identity-key :data])
@@ -368,11 +387,49 @@
         (swap! subscriptions-state update identity-key dissoc :model)
         (swap! loops update identity-key dissoc :model))))
 
+(def client-refusal-codes
+  #{"CLIENT_REQUIRED" "CLIENT_NOT_FOUND" "CLIENT_INACTIVE" "PUBLIC_CLIENT_FORBIDDEN" "USER_TOKEN_FORBIDDEN"})
+
+(defn unreadable-by
+  [principal records]
+  (access/with-principal principal
+    (sql-query/unreadable-rows records)))
+
+(defn admit-acting
+  [identity-key records-by-sid iam]
+  (when (some some? (keys records-by-sid))
+    (when-let [e (auth/client-refusal iam)] (throw e)))
+  (let [stored (get-in @subscriptions-state [identity-key :data :records])]
+    (reduce-kv
+     (fn [acc sid wanted]
+       (if (nil? sid)
+         (assoc-in acc [:records nil] wanted)
+         (let [held  (set/intersection (get stored sid #{}) wanted)
+               fresh (set/difference wanted held)
+               admit (fn [acc records] (cond-> acc (seq records) (assoc-in [:records sid] records)))]
+           (cond
+             (empty? wanted) acc
+             (and (contains? stored sid) (empty? fresh)) (admit acc held)
+             :else
+             (try
+               (let [principal (:principal (engine/acting-principal (auth/acting iam sid) iam))
+                     bad (unreadable-by principal fresh)]
+                 (cond-> (admit acc (set/union held (set/difference fresh bad)))
+                   (seq bad) (assoc-in [:verdict sid] {:code "RECORD_NOT_READABLE" :records (vec (sort bad))})))
+               (catch clojure.lang.ExceptionInfo e
+                 (let [code (:code (ex-data e))]
+                   (if (or (nil? code) (client-refusal-codes code))
+                     (throw e)
+                     (assoc-in acc [:verdict sid] {:code code})))))))))
+     {:records {} :verdict {}}
+     records-by-sid)))
+
 (defn set-subscriptions!
   "Replace the full subscription state for identity-key with the request body's
    subscriptions array; items of the same type union, absent items drop, empty
    array clears."
-  [identity-key body principal]
+  ([identity-key body principal] (set-subscriptions! identity-key body principal nil))
+  ([identity-key body principal iam]
   (access/with-principal principal
     (let [items (or (get body "subscriptions") (get body :subscriptions) [])
           item-type (fn [item] (or (get item "type") (get item :type) "data"))]
@@ -396,10 +453,18 @@
             validated-entity   (mapv trans/normalize-entity-item   entity-items)
             validated-relation (mapv trans/normalize-relation-item relation-items)
             first-wins (fn [a _b] a)
-            all-records (reduce set/union #{} (map :records validated-data))
-            all-operations (if (and (seq validated-data)
-                                    (every? :operations validated-data))
-                             (reduce set/union #{} (map :operations validated-data))
+            {:keys [records verdict]}
+            (admit-acting identity-key
+                          (reduce (fn [m {:keys [sid records]}] (update m sid (fnil set/union #{}) records))
+                                  {} validated-data)
+                          iam)
+            records-by-sid records
+            admitted       (filter #(contains? records-by-sid (:sid %)) validated-data)
+            data-live?     (boolean (some seq (vals records-by-sid)))
+            all-records (reduce set/union #{} (vals records-by-sid))
+            all-operations (if (and (seq admitted)
+                                    (every? :operations admitted))
+                             (reduce set/union #{} (map :operations admitted))
                              nil)
             all-entity-names   (reduce (partial merge-with first-wins) {}
                                        (map :name-by-xid validated-entity))
@@ -412,7 +477,7 @@
         (swap! subscriptions-state
                (fn [s]
                  (-> s
-                     (apply-data-track     identity-key validated-data     all-records         all-operations)
+                     (apply-data-track     identity-key data-live?         records-by-sid      all-operations)
                      (apply-entity-track   identity-key validated-entity   all-entity-names    all-entity-ops)
                      (apply-relation-track identity-key validated-relation all-relation-names  all-relation-ops))))
         (replace-model-state! identity-key model-types principal)
@@ -433,7 +498,7 @@
                             :model-tracks (when (seq model-types) (vec model-types))}}
                     "Subscription state replaced"))
         (cond
-          (and (empty? validated-data)
+          (and (not data-live?)
                (empty? validated-entity)
                (empty? validated-relation)
                (empty? model-types))
@@ -442,15 +507,16 @@
             (cleanup-identity! identity-key))
 
           :else
-          (do (when (seq validated-data)     (ensure-delta-loop!          identity-key principal))
+          (do (when data-live?               (ensure-delta-loop!          identity-key principal))
               (when (seq validated-entity)   (ensure-entity-delta-loop!   identity-key))
               (when (seq validated-relation) (ensure-relation-delta-loop! identity-key))))
-        {:ok true}))))
+        (cond-> {:ok true}
+          (seq verdict) (assoc :sessions verdict)))))))
 
 (defn set-stream-subscriptions!
   "set-subscriptions!, then drop the session again if its stream closed while the set was applied."
-  [session body principal]
-  (let [result (set-subscriptions! session body principal)]
+  [session body principal iam]
+  (let [result (set-subscriptions! session body principal iam)]
     (when (and (= 3 (count session)) (not (contains? @event-streams session)))
       (cleanup-identity! session))
     result))
@@ -494,9 +560,10 @@
         data-state     (:data sub)
         entity-state   (:entity sub)
         relation-state (:relation sub)
-        data-sub       (when (seq (:records data-state))
+        data-subs      (for [[sid records] (:records data-state) :when (seq records)]
                          (cond-> {:type "data"
-                                  :records (vec (:records data-state))}
+                                  :records (vec records)}
+                           sid (assoc :acting_sid sid)
                            (seq (:operations data-state))
                            (assoc :operations (vec (:operations data-state)))))
         entity-sub     (when (seq (:name-by-xid entity-state))
@@ -511,7 +578,7 @@
                            (assoc :operations (mapv name (:ops relation-state)))))
         model-subs     (for [t (get-in sub [:model :types])] {:type t})]
     {:subscriptions (vec (cond->> model-subs
-                           data-sub     (cons data-sub)
+                           (seq data-subs) (concat data-subs)
                            entity-sub   (cons entity-sub)
                            relation-sub (cons relation-sub)))}))
 
@@ -634,11 +701,29 @@
   (let [cutoff (- (System/currentTimeMillis) readable-ttl-ms)]
     (swap! readable #(into {} (filter (fn [[_ {:keys [at]}]] (>= at cutoff))) %))))
 
-(defn subscriber-trusted?
-  "True when the subscribing client may act as users: it can already read any row as its owner."
+(defn record-groups
+  "The identity's own records and those held under a session id; a record can be in both."
   [identity-key]
-  (when-let [client-id (second identity-key)]
-    (nil? (auth/impersonation-refusal {:claims {:client_id client-id}}))))
+  (let [by-sid (get-in @subscriptions-state [identity-key :data :records])]
+    {:own    (get by-sid nil #{})
+     :acting (apply set/union #{} (vals (dissoc by-sid nil)))}))
+
+(defn signal-only
+  [event]
+  (update event :data dissoc :before :after))
+
+(defn envelope-events
+  "SSE events for one envelope: own records pass the subscriber's read guards with values, acting-only records go signal-only."
+  [envelope attr-key-idx {:keys [own acting]} roles readable]
+  (let [records   (set/union own acting)
+        translate #(trans/translate-delta % attr-key-idx records roles)]
+    (if (= "entity" (some-> envelope :delta :type namespace))
+      (let [rx (get-in envelope [:delta :data :record-xid])]
+        (if-let [visible (and (contains? own rx) (record-visible envelope readable))]
+          (translate visible)
+          (when (contains? acting rx)
+            (map signal-only (translate envelope)))))
+      (translate envelope))))
 
 (defn ensure-delta-loop!
   "Per-identity go-loop translating batched delta envelopes into SSE events under the principal's roles."
@@ -649,8 +734,9 @@
           readable   (atom {})]
       (async/go-loop []
         (if-let [first-env (async/<! batch-chan)]
-          (let [batch (loop [batch [first-env]]
-                        (let [[val port] (async/alts! [batch-chan (async/timeout 100)])]
+          (let [window (async/timeout 100)
+                batch (loop [batch [first-env]]
+                        (let [[val port] (async/alts! [batch-chan window])]
                           (if (and val (= port batch-chan))
                             (recur (conj batch val))
                             batch)))
@@ -661,13 +747,9 @@
                                     vals vec)
                                batch)
                 attr-key-idx (sql-query/attribute-key-index)
-                records      (get-in @subscriptions-state [identity-key :data :records])
-                trusted?     (subscriber-trusted? identity-key)
+                groups       (record-groups identity-key)
                 events       (access/with-principal principal
-                                   (into []
-                                         (comp (keep #(if trusted? % (record-visible % readable)))
-                                               (mapcat #(trans/translate-delta % attr-key-idx records roles)))
-                                         all))
+                               (into [] (mapcat #(envelope-events % attr-key-idx groups roles readable)) all))
                 last-atom    (get-in @subscriptions-state [identity-key :data :last-seq])
                 mx           (reduce max 0 (keep :seq all))]
             (when (and last-atom (pos? mx))
@@ -748,6 +830,17 @@
   (doseq [identity-key (keys @subscriptions-state)]
     (cleanup-identity! identity-key)))
 
+(def acting-codes
+  #{"CLIENT_REQUIRED" "CLIENT_NOT_FOUND" "CLIENT_INACTIVE" "PUBLIC_CLIENT_FORBIDDEN" "USER_TOKEN_FORBIDDEN"
+    "SESSION_NOT_FOUND" "SESSION_INACTIVE" "SESSION_CLIENT_MISMATCH"
+    "USER_INACTIVE" "TARGET_FORBIDDEN" "RECORD_NOT_READABLE"})
+
+(defn error-body
+  "The wire error for a refused subscription, with the same detail /data errors carry."
+  [e]
+  {:error (engine/with-doc (merge {:message (ex-message e) :code (:code (ex-data e))}
+                                  (engine/error-passthrough (ex-data e))))})
+
 (defn set-handler
   "Ring handler for POST /data/subscription/set — replaces the full subscription
    state for the request's identity."
@@ -766,13 +859,15 @@
               (data/json-response 200 (set-stream-subscriptions!
                                        (session-key (request-identity request iam)
                                                     (or (request-stream request) (body-stream body)))
-                                       body (:principal iam))))
+                                       body (:principal iam) iam)))
             (catch clojure.lang.ExceptionInfo e
               (let [code (:code (ex-data e))]
-                (data/json-response (case code
-                                      "FORBIDDEN" 403
-                                      400)
-                                    {:error {:message (ex-message e) :code code}})))))))))
+                (data/json-response (cond
+                                      (= code "FORBIDDEN") 403
+                                      (= code "USER_NOT_FOUND") 404
+                                      (contains? acting-codes code) 403
+                                      :else 400)
+                                    (error-body e))))))))))
 
 (defn status-handler
   "Ring handler for GET /data/subscription/status"
@@ -786,7 +881,7 @@
         (data/json-response 200 (subscription-status (session-key (request-identity request iam)
                                                                   (request-stream request))))
         (catch clojure.lang.ExceptionInfo e
-          (data/json-response 400 {:error {:message (ex-message e) :code (:code (ex-data e))}}))))))
+          (data/json-response 400 (error-body e)))))))
 
 (defn format-sse [{:keys [event data]}]
   (str "event: " event "\n"
@@ -811,3 +906,21 @@
            (log/info {:id ::lifecycle-stopped
                       :data {:action :stopped :subject :subscriptions}}
                      "All subscriptions cleaned up"))})
+
+(defmethod oauth/session-kill-hook 10
+  [_ session]
+  (when-let [sid (oauth/session-sid session)]
+    (let [[old new] (swap-vals! subscriptions-state
+                                (fn [state]
+                                  (reduce-kv (fn [m k v]
+                                               (if (contains? (get-in v [:data :records]) sid)
+                                                 (let [m (update-in m [k :data :records] dissoc sid)]
+                                                   (if (empty? (get-in m [k :data :records]))
+                                                     (update-in m [k :data] dissoc :records :operations)
+                                                     m))
+                                                 m))
+                                             state state)))]
+      (doseq [k (keys new)
+              :when (not= (get-in old [k :data :records]) (get-in new [k :data :records]))]
+        (recompute-data-subscription! k)
+        (fan-out! k [{:event "data" :data {:type "session/ended" :sid sid}}])))))

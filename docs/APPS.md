@@ -115,6 +115,7 @@ that holds `apps/` and either `.synthigy/` or `.git`.
 | `signIn` | service | `{"callbackPaths": ["/auth/callback"]}`: the App signs people in. See *Sign-in* below. Without it the App is a backend-only client |
 | `resources` | | `{"memoryMB", "cpuMillicores"}` the App asks for |
 | `volumeMB` | | on a deploy with no volume yet, creates one of this size at `/data` |
+| `sandbox` | | `strict` (default) or `relaxed`: the sandbox the image prefers. Studio preselects it for a new container; only the container's configuration makes it relaxed |
 | `description` | | free text |
 
 Settings and secrets never go in the manifest: they are variables on the

@@ -3,6 +3,215 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.7.0] — 2026-12-16
+
+### Added
+- **History `since` pages by `seq`.** `since` takes `seq` (rows after it, `cursor` now optional, both combine)
+  and orders by it; a full page ends on a whole change, so paging by the last row's `seq` reaches every row
+  once even when one write stamps many rows with the same time. A non-integer `seq` is `INVALID_SEQ`.
+
+### Breaking
+- **Acting as a user is session-only.** `acting_as`, `X-Acting-As` and the client
+  setting `trusted` are gone. A confidential client acts as the user of a
+  session by naming its id: `acting_sid` on `/data` (and on subscription items),
+  `X-Acting-Session` on `/files`. The engine checks that the session is active,
+  belongs to the client's user pool and may read the records, and refuses with
+  `SESSION_NOT_FOUND`, `SESSION_INACTIVE`, `SESSION_CLIENT_MISMATCH`,
+  `RECORD_NOT_READABLE`, `USER_TOKEN_FORBIDDEN` or `TARGET_FORBIDDEN`. An old
+  `acting_as` or `X-Acting-As` is refused with 400 `ACTING_AS_REMOVED`, not
+  translated. Needs the SDKs of the 0.7.0 line.
+- **Every bundle is a runnable jar.** A bundle's `Main-Class` is `synthigy.main`:
+  `java -jar synthigy-<bundle>.jar` starts the full engine, `… bare` the bare
+  profile. Run under the portal, it waits for the portal to start it. Needs the
+  portal of the 0.7.0 line; older portals cannot launch these jars.
+- **`SYNTHIGY_REQUIRE` and `SYNTHIGY_MODULES` are gone.** A jar that adds code to
+  the engine has its own main namespace: it requires that code and calls
+  `synthigy.main/run` with the modules to start (see [Embedded](docs/EMBEDDED.md)).
+  A namespace that does not load stops the JVM at startup instead of being
+  reported and skipped.
+- **The server adapters have no `-main`.** Run `synthigy.main` instead.
+- **The supervision verb `server.stop` is gone.** The portal stops the engine
+  by ending its process.
+- **`SYNTHIGY_HTTPKIT_MAX_BODY` is gone.** The http-kit adapter caps a request
+  body at 25 MB.
+- **Five more settings are gone.** `SYNTHIGY_LOG_LEVEL` (the engine boots at
+  `info`; set levels in the portal's Logging panel), `SQLITE_SYNCHRONOUS` (SQLite always runs
+  `NORMAL` with WAL), `SYNTHIGY_AUDIT_ALL` (audit follows the model),
+  `SYNTHIGY_LOG_NS` (set namespace levels at runtime) and
+  `SYNTHIGY_FILES_ZIP_MAX_BYTES`/`_ENTRIES` (a zip download holds at most 2 GB
+  and 10,000 files).
+- **`_maybe` is gone.** It is refused on every level with `BAD_ARGS_SHAPE`, rule
+  `args_maybe`. It meant different things on SQLite and PostgreSQL and by the
+  order of the keys, and where it was ignored it widened a `purge` to every row
+  and made a `slice` cut nothing.
+
+  | Before | Now | XSQL |
+  |---|---|---|
+  | `{"_maybe": {…}}` on a relation, to keep its parents | the filter directly in the relation's `args`; parents stay unless `_join` is `inner` or `none` | `->rel (…)` |
+  | `{"a": …, "_maybe": {"b": …}}` for a or b | `{"_or": [{"a": …}, {"b": …}]}` | `(a … or b …)` |
+- **An empty list matches nothing.** `_in: []` returns no rows, and `_nin: []` or
+  `_not_in: []` exclude none, at every level: the root, a relation, a nested
+  selection and inside `_and`, `_or` and `_not` (`_not` over an empty `_nin`
+  matches nothing). An empty list used to be dropped
+  as a condition that was not sent, so a filter built from an empty list read
+  every row, and a `purge` built from one deleted every row. A read still leaves
+  out what was not sent (`{}`, a missing value, `null` on any operator but `_eq`
+  and `_neq`, an empty list on any operator but `_in` and `_not_in`); `search-tree`
+  and `get-tree` read it the same way, where an empty `_nin` or a missing value
+  used to return nothing.
+- **`purge` and `slice` refuse a condition without a value, and a call with
+  nothing to bound it.** `INVALID_FILTER`, rule `not_sent` for `{}`, a missing
+  value, `null` on any operator but `_eq` and `_neq`, an empty `_and`, an `_and`
+  or `_or` branch that is `{}` or `null`, a `null` `_limit` or `_offset`; rule
+  `unbounded` for a `purge` with no condition and no `_limit`, and for a `slice`
+  with no condition on the root or on the relation it cuts (a `_limit` does not
+  bound a `slice`). A condition that matches every row is no condition: an empty
+  `_nin`, an `_or` with such a branch, `_not` over an empty `_in`. An XSQL filter
+  on a field line (`title = "x"`) is a condition, and for a `purge` so is a
+  relation with `-rel` or `!rel`.
+  Nothing is changed when one is refused. Calls that used to widen to every row
+  now fail; send a condition. The rule holds for every caller, embedded code
+  included: `synthigy.dataset/purge`, `slice`, `purge-entity` and `slice-entity`
+  refuse the same calls as `/data`.
+- **XSQL `@purge` and `@slice` refuse an optional parameter `?name?`.** A left-out
+  parameter dropped its condition and the call acted on more rows than asked.
+  Reported as `PARAM_OPTIONAL_IN_DELETE` in the editor, by the code generator
+  (with file, line and column) and by `POST /lint` with `op` `purge` or `slice`;
+  over `/data` it arrives as `XSQL_PARSE_ERROR` with that diagnostic. Make the
+  parameter required or give it a default. `@search`, `@get` and `@claim` keep
+  optional parameters.
+- **`_order_by` is checked before the query runs.** A key that is not an attribute,
+  an operation alias or a relation is `UNKNOWN_ATTRIBUTE` (it was a database error,
+  `SCHEMA_DRIFT` or `DB_ERROR`). A relation or reference given a plain direction, or
+  an attribute given a field map, is `INVALID_ORDER` (a selected relation was
+  `INTERNAL_ERROR`). A reference attribute (`created_by`, any `user` attribute) is no
+  longer a sort key; sort by a field of it.
+- **Sharing a folder with an unknown user or group is refused.** `POST
+  /files/folders/<xid>/share` answers 400 `UNKNOWN_GRANTEE`; it created an empty User
+  or User Group row for the unknown xid.
+
+### Changed
+- **Live events keep their values per group.** A stream that holds an acting
+  session gets only signals for the records that session subscribed to; the
+  stream's own subscriptions keep `before`/`after` (after the read check), also
+  on the same stream. It used to be signal-only for every record as soon as one
+  session was held.
+- **A failed start ends the process when the server did not start.** `java -jar`
+  without the portal exits with code 1 when the server module, or anything
+  before it, fails, with the cause on stderr. A module after it (Console, Files,
+  Apps) that fails is logged and the engine runs without it; it used to stay up
+  silently for every failure, with nothing for a supervisor to see.
+- **A stopping engine shuts its modules down.** SIGTERM, the portal's stop and
+  the `shutdown` verb run the same stop as a normal one: the audit writer and
+  the log store drain and the database closes, within 8 seconds. A module that
+  fails to stop no longer keeps the rest from stopping. Where the portal ends the
+  process outright (Windows), nothing runs.
+- **An unknown profile prints one line.** `java -jar … foo` answers
+  `Unknown profile foo; valid: bare, full` and exits with code 2, not a stack
+  trace.
+- **A nested `_limit` or `_offset` reads only the rows it returns.** The engine
+  used to rank every child of every parent and cut afterwards, so a board of 20
+  tasks per project cost as much as reading all of them: one project with
+  100,000 tasks made that read take 100-420 ms. Each parent now gets its own
+  ordered `LIMIT`, after the read guard and the filters, with the same rows in the
+  same order: 2-5 ms on SQLite and Postgres. On Postgres the tree calls
+  (`search-entity-tree`, `get-entity-tree`) can be slower for one huge parent
+  ordered by an unindexed column.
+- **A `_limit` or `_offset` that is not a non-negative integer is refused on every
+  level.** It fails with `BAD_ARGS_SHAPE` on a nested level and in embedded calls
+  too, the way `/data` already refused it at the root. On a nested level a
+  negative number used to return no rows, a string, boolean, list or map failed
+  with an internal error, and a float was cut to a whole number (`2.5` ran as
+  `LIMIT 2`).
+
+### Fixed
+- **SQLite returned a self relation nobody asked for.** Every read of an entity
+  with a self relation (a `parent`) added it to each row, following the chain
+  through the rows already read. A read now returns it only when the selection
+  names it, to the depth it names, as on PostgreSQL. A row with no parent has
+  no `parent` key on either engine (SQLite answered `{}`).
+- **On PostgreSQL a nested selection could not sort through a relation.** An
+  `_order_by` on a related field (`tasks: {_order_by: {notes: {stars: desc}}}`)
+  failed with `SCHEMA_DRIFT`, and one on a reference label
+  (`{owner: {display_name: asc}}`) sorted by the reference's id instead of its
+  label. Nested levels now sort the way the root and SQLite do.
+- **A condition through a relation that asks for nothing narrowed the read.**
+  `owner.xid not in []`, `actors.name in null` or `actors: {}` kept only the rows
+  with a related row, and `_not` over them kept only the rows without one; a
+  count with such a filter left rows out. They now leave the read as it was, as
+  on a field, at the root, in a nested selection, in a count and in XSQL. Ask for
+  a related row with `is not null`. Breaking for `{relation: {}}`, which asked
+  for a related row.
+- **An `_order_by` that names no field was a database error on SQLite.** `[]` or
+  `{}` produced `order by` with nothing after it; it is now no order, as on
+  PostgreSQL.
+- **`_is_not_null: false` matched the rows that are not null.** It ignored its
+  value, so a read returned the opposite rows and a `purge` deleted them. It now
+  means "is null", as `_is_null: true` does and as it already did on a relation.
+- **A `true`/`false` condition scrambled the values of the conditions after it.**
+  `{"active": true, "name": {"_eq": "a"}, "type": {"_eq": "b"}}` compared
+  `name` with `"b"` and `type` with `"a"`, so a read returned the wrong rows and a
+  `purge` deleted them. The column is now also qualified by its table, so a joined
+  relation with a column of the same name no longer makes it ambiguous.
+- **A malformed value for a relation in `args` is `BAD_ARGS_SHAPE`, not an
+  internal error.** A relation named in `args` takes a condition map on the
+  related records; a list, a scalar, a number or a bare `null` is refused with
+  `BAD_ARGS_SHAPE` (rule `relation_args`) naming the relation. A bare `null`
+  used to compile as "has any linked rows"; say `"is_null"` for no linked rows
+  and `"is_not_null"` for has linked rows.
+- **A malformed tree `on` is `BAD_ARGS_SHAPE`, not an internal error.**
+  `search-tree` and `get-tree` take one tree relation in `on`; the op edge now
+  casts a relation name once and refuses a list, a map, a number or a boolean
+  with `BAD_ARGS_SHAPE` (rule `tree_on`); a null `on` counts as missing, a symbol or
+  qualified keyword names its relation, and a bare `on` key in the selection gets
+  the relation too. `UNKNOWN_TREE_RELATION` still names a
+  relation that is not a tree, and its message no longer crashes on non-string
+  values.
+- **One SQLite write is one `update` event.** Stamp columns (`Modified On`,
+  `Modified By`) set by the stamp trigger fired the entity update trigger a
+  second time, so a write produced two events and the second carried a wrong
+  `before`. The update trigger now ignores stamp-only changes and reports the
+  stamped value in `after`.
+- **A forbidden `/files` request is 403, not 500.** A write refusal raised deep
+  inside a route escaped as a server error; the top-level handler now answers it
+  as the refusal it is.
+- **A download link reads ROOT's settings too.** The folder chain a link serves
+  from stopped one folder short of ROOT, so Public, Cache and Can Link set on ROOT
+  applied to a folder listing but not to a download link. The chain now includes
+  ROOT, and a file in ROOT no longer reads every folder.
+- **Live events no longer stall under steady writes.** The 100 ms subscription batch restarted on every event, so writes faster than every 100 ms held all `entity/touched` pokes and record events until they stopped. It is now a fixed 100 ms window: noise is still folded, and delivery takes at most ~100 ms.
+
+### Security
+- **Errors named entities and relations the caller may not read.** A relation
+  subscription to an unknown label (`"User.nope"`) listed every relation of the
+  entity, even to a caller refused that entity, and an unknown entity name
+  suggested the nearest deployed entity whatever the caller could read. Both now
+  name only what the caller can read: no list for an entity the caller cannot
+  read, and no hint toward one. An unknown attribute no longer suggests an
+  attribute or relation the caller may not read. The internal "not in deployed
+  schema" error no longer carries the list of every deployed entity.
+- **The `super` scope granted `super: true` to any user who asked for it.** The
+  claim was resolved with no principal bound, which counts as the system caller.
+  It now checks the roles of the session's user, so only a superuser gets `true`.
+- **A client or user without roles read every scope, role and group in 0.6.x.**
+  An empty role list was dropped from the query. A client whose service user held
+  no role got every scope of its API that some role grants; a user without roles
+  or groups got every role and group name in the `roles` and `groups` claims, and
+  every id in `roles:xid` and `groups:xid`, the superuser role included. Both
+  now get none (see Breaking: an empty list matches nothing).
+- **A `_maybe` beside another filter read past row-level security in 0.6.x.**
+  On a relation, `{"status": {"_eq": "todo"}, "_maybe": {"prio": {"_gt": 3}}}`
+  became `status = 'todo' or prio > 3 and <read guard>`, so the guard held for
+  the last condition only. A caller got related rows its guards hide: on SQLite
+  in `search`, `get`, the tree calls and `claim`, on PostgreSQL in the tree calls
+  and `claim`. The root level, `purge`, `slice` and PostgreSQL `search` and `get`
+  were not affected. `_maybe` is now
+  refused (see Breaking); `_or` keeps its alternatives in parentheses.
+- **A field map under an attribute sorted by it on Postgres, past the read guard.**
+  `{"_order_by": {"password": {"x": "asc"}}}` on a to-many child was read as an
+  ascending sort by `password`, a sort-and-limit oracle on a field the role may not
+  read. Every `_order_by` key is now checked first; this is `INVALID_ORDER`.
+
 ## [0.6.6] — 2026-12-01
 
 ### Fixed

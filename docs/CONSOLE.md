@@ -32,8 +32,8 @@ After that it shows the running instance:
   ([DATALINE.md](DATALINE.md)).
 - **Encryption** — custody, master key rotation and rewrap
   ([ENCRYPTION.md](ENCRYPTION.md)).
-- **Engine** — the running version, the release channel (Stable, Nightly or a
-  repository of your own), upgrades, restart and the `full`/`bare` profile.
+- **Engine** — the running version, upgrades, restart and the `full`/`bare`
+  profile.
   For a local jar it shows the version the jar reports and its modules
   ([EMBEDDED.md](EMBEDDED.md)).
 - **Access** — the public URL and the redirect URLs of the Synthigy tools.

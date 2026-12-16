@@ -63,6 +63,9 @@
 (defrelation :iam/user->groups
   :euuid #uuid "ae3e0f7f-dd0a-468c-9885-caac4141a5c3" :xid "NWwVJG6ympZP99zoS2E7F8")
 
+(defrelation :iam/user->owner-groups
+  :euuid #uuid "f5d65461-72ae-4cef-90de-e997eb60dc35" :xid "XMi3ZpxVzukeQENaSfq4Vr")
+
 (defrelation :iam/group->roles
   :euuid #uuid "ef549d07-5ba5-4c75-857e-bc1c673e3815" :xid "WZ79r1tzJEVKSzqmATEZFa")
 

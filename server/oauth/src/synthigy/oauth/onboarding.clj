@@ -103,7 +103,8 @@
 (defn start-deactivation-watcher!
   "Idempotently subscribe to :iam/user updates and kill the sessions of users left inactive."
   []
-  (when-let [user-xid (some-> (id/entity :iam/user) str)]
+  (when-let [user-xid (and (not (contains? (delta/subscriptions) deactivation-watcher-key))
+                           (some-> (id/entity :iam/user) str))]
     (delta/subscribe!
      deactivation-watcher-key
      {:entity-xids #{user-xid} :ops #{:update}}

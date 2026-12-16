@@ -12,7 +12,7 @@ does the work — MIT licensed, and each reads like its language.
 | PHP | `composer require synthigy/sdk` | [synthigy/php](https://github.com/synthigy/php) |
 
 All of them read, write, run XSQL and sql-templates, batch operations into one
-request, act for users (`acting_as`) and sign users in through the browser. All
+request, act for users through their sessions (`acting_sid`) and sign users in through the browser. All
 but PHP also keep queries live (`watch`). Each repository's README is that
 SDK's manual.
 

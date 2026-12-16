@@ -25,7 +25,7 @@
    [synthigy.db.sqlite]  ; Load SQLite JDBCBackend implementation
    [synthigy.log :as log]))
 
-(def now-sql "strftime('%Y-%m-%d %H:%M:%f', 'now')")
+(def now-sql synthigy.db.sqlite/now-sql)
 
 (defn table-columns
   [tx table]

@@ -120,19 +120,17 @@
     {:status 403 :headers {"Content-Type" "text/plain"} :body "Cross-origin request rejected"}
 
     :else
-    (let [{:keys [username password]} (form-params request)]
-      (if-let [user (and (not (str/blank? username))
-                         (not (str/blank? password))
-                         (oauth/validate-resource-owner username password))]
-        (if-not (access/with-principal (iam.context/get-user-context (:xid user))
-                  (ui/console-admin?))
-          (do (log/info {:id ::login-refused
-                         :data {:action :refused :subject :console :user (:name user)}}
-                        "Console login refused: no admin rights")
-              (html-response (login-page/render {:error (str "This console is for administrators. "
-                                                             "Manage your account in the app you use.")
-                                                 :tone :warn
-                                                 :username username})))
+    (let [{:keys [username password]} (form-params request)
+          user (and (not (str/blank? username))
+                    (not (str/blank? password))
+                    (oauth/validate-resource-owner username password))
+          admin? (and user (access/with-principal (iam.context/get-user-context (:xid user))
+                             (ui/console-admin?)))]
+      (when (and user (not admin?))
+        (log/info {:id ::login-refused
+                   :data {:action :refused :subject :console :user (:name user)}}
+                  "Console login refused: no admin rights"))
+      (if admin?
         (let [sid (oauth/gen-session-id)]
           (oauth/create-session! sid (merge {:user user :flow "console"
                                              :authorized-at (java.util.Date.)
@@ -143,7 +141,7 @@
                     "Console login")
           {:status 303
            :headers {"Location" "/console"}
-           :cookies (oauth/session-cookie sid request)}))
+           :cookies (oauth/session-cookie sid request)})
         (html-response (login-page/render {:error "Wrong username or password."
                                            :username username
                                            :invalid? true}))))))

@@ -156,6 +156,29 @@
                 "Moved attributes off currency/timeperiod/transit"))
     (count rows)))
 
+(defn capture-owner-groups
+  "[row-id group-id] of every `entity` row whose Owner Group is set; run before the deploy that retires the attribute."
+  [entity]
+  (let [k (id/key)
+        deployed (some-> (dataset/deployed-model) (core/get-entity (id/entity entity)))]
+    (if-not (some #(and (= "Owner Group" (:name %)) (core/active? %)) (:attributes deployed))
+      []
+      (vec (for [row (dataset/search-entity entity nil {k nil :owner_group [{:selections {k nil}}]})
+                 :let [g (get-in row [:owner_group k])]
+                 :when g]
+             [(get row k) g])))))
+
+(defn restore-owner-groups!
+  "Link each captured [row-id group-id] through `entity`'s owner groups relation."
+  [entity pairs]
+  (let [k (id/key)]
+    (doseq [[row g] pairs]
+      (dataset/stack-entity entity {k row :owner_groups [{k g}]}))
+    (log/info {:id ::owner-groups-migrated
+               :data {:action :migrated :subject :owner-groups :entity entity :rows (count pairs)}}
+              "Moved Owner Group into owner groups")
+    (count pairs)))
+
 (patch/current-version :synthigy.dataset/model "1.0.6")
 
 ;; never "0" once Synthigy 0.90.0+ is deployed — the legacy step would rerun on every boot

@@ -52,8 +52,7 @@ bytes, or bytes nobody can find.
 
 The Enso and Jetty servers stream an upload to disk and set no limit. The
 http-kit server holds each request body in memory, so it caps one request at
-`SYNTHIGY_HTTPKIT_MAX_BODY` bytes, 25 MB by default, and refuses a bigger one
-with a plain-text 413 before the files module sees it. A reverse proxy has a
+25 MB and refuses a bigger one with a plain-text 413 before the files module sees it. A reverse proxy has a
 limit of its own (nginx `client_max_body_size`, see [Reverse proxy](PROXY.md));
 set it to the largest file you accept.
 
@@ -149,11 +148,11 @@ unavailable, uploads, replacements, deletions and version calls answer
 
 Every call needs a bearer token and runs as its identity, except [links](#links) and downloads of
 public files ([Serving files to browsers](#serving-files-to-browsers)).
-A backend runs a call as one of its users with the header `X-Acting-As: <user xid>`,
-the `/data` `acting_as` rule ([OAUTH.md](OAUTH.md#acting-for-a-user)): trusted
-confidential clients only, never with a browser's sign-in cookie (403
-`ACTING_AS_FORBIDDEN`). Every SDK takes it per call (`actingAs`, `ActingAs`,
-`acting_as`, `:acting-as`).
+A backend runs a call as one of its users with the header `X-Acting-Session: <sid>`,
+the `/data` `acting_sid` rule ([OAUTH.md](OAUTH.md#acting-for-a-user)): confidential
+clients only, with the client's own bearer token, never with a browser's sign-in
+cookie. Every SDK takes it per call (`actingSession`, `ActingSession`,
+`acting_session`, `:acting-session`).
 Errors are `{"error": {"code", "message"}}`. JSON answers are snake_case;
 `?key_format=camel`, `kebab` or `pascal` on any call cases their keys like `/data` does.
 Send `Accept: application/transit+json` (or `application/edn`) and answers and errors come
@@ -276,8 +275,8 @@ files you name and of every file inside the folders you name, read as you:
   `files-<date>.zip`.
 
 The total size and the number of files are checked before a byte is sent:
-over `SYNTHIGY_FILES_ZIP_MAX_BYTES` (2 GB) or `SYNTHIGY_FILES_ZIP_MAX_ENTRIES`
-(10 000) the answer is `ZIP_TOO_LARGE` (413) with the counts in `details`.
+over 2 GB or 10 000 files the answer is `ZIP_TOO_LARGE` (413) with the counts in
+`details`.
 Images, video, audio, already-compressed formats and `application/octet-stream` go in uncompressed. On the
 http-kit server a zip is assembled in memory first; Enso and Jetty stream it.
 
@@ -381,9 +380,9 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 | `FILE_NOT_FOUND` | 404 | No such file, or you cannot see it |
 | `FOLDER_NOT_FOUND` | 404 | No such folder, or you cannot see it |
 | `FORBIDDEN` | 403 | Your roles or the folder's access lists refuse it |
-| `ACTING_AS_FORBIDDEN` | 403 | `X-Acting-As` without a bearer token |
-| `CLIENT_REQUIRED`, `NOT_TRUSTED`, `PUBLIC_CLIENT_FORBIDDEN`, `CLIENT_INACTIVE` | 403 | `X-Acting-As` on a token with no client, or from a client that may not act for users |
-| `USER_NOT_FOUND` / `USER_INACTIVE` | 404 / 403 | The `X-Acting-As` user is unknown, or inactive |
+| `CLIENT_REQUIRED`, `PUBLIC_CLIENT_FORBIDDEN`, `CLIENT_INACTIVE`, `USER_TOKEN_FORBIDDEN` | 403 | `X-Acting-Session` without a bearer token, or from a client that may not act ([OAUTH.md](OAUTH.md#acting-for-a-user)) |
+| `SESSION_NOT_FOUND`, `SESSION_INACTIVE`, `SESSION_CLIENT_MISMATCH` | 403 | The `X-Acting-Session` session is unknown, ended, or was issued through another client |
+| `USER_NOT_FOUND` / `USER_INACTIVE` | 404 / 403 | The session's user is gone, or inactive |
 | `FILE_NAME_TAKEN` | 409 | The folder already has a file of that name |
 | `FOLDER_NAME_TAKEN` | 409 | The parent already has a folder of that name |
 | `FOLDER_NOT_EMPTY` | 409 | Deleting a folder that holds files or folders |
@@ -393,9 +392,10 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 | `NAME_REQUIRED` | 400 | An upload without `?name=` |
 | `INVALID_NAME` | 400 | See [Names](#names) |
 | `INVALID_ACCESS` | 400 | `access` is not `read`, `write` or `delete` |
+| `UNKNOWN_GRANTEE` | 400 | A share names a user or group that does not exist |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | A form-encoded body |
 | `RANGE_NOT_SATISFIABLE` | 416 | A range past the end of the file |
-| `ZIP_TOO_LARGE` | 413 | A zip over `SYNTHIGY_FILES_ZIP_MAX_BYTES` or `SYNTHIGY_FILES_ZIP_MAX_ENTRIES` |
+| `ZIP_TOO_LARGE` | 413 | A zip over 2 GB or 10 000 files |
 | `VERSION_EXPIRED` | 410 | A version, or bytes, no longer kept |
 | `AUDIT_UNAVAILABLE` | 503 | A write or version call while audit history is unavailable |
 | `FILES_MIGRATING` | 503 | An upload while files move to a new store; retry in a moment, downloads keep working |

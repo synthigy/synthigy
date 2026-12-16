@@ -30,8 +30,8 @@ Content-Type: application/json
 others; it answers `{"ok": false, "error": {"code": "…", "message": "…"}}`.
 
 Every operation runs under the caller's access rules — the entities, rows and
-attributes it may not see are not there ([ACCESS.md](ACCESS.md)). A trusted
-backend can run a request as one of its users with `"acting_as": "<user xid>"`
+attributes it may not see are not there ([ACCESS.md](ACCESS.md)). A backend can
+run a request as one of its users with `"acting_sid": "<the user's session id>"`
 ([OAUTH.md](OAUTH.md#acting-for-a-user)).
 
 ## Request
@@ -40,7 +40,7 @@ backend can run a request as one of its users with `"acting_as": "<user xid>"`
 |---|---|
 | `operations` | Required, non-empty array. |
 | `key_format` | Casing of the keys in the result: `snake`, `kebab`, `camel` or `pascal`. Omitted: `snake`, as stored. Keys you send are accepted in any casing. |
-| `acting_as` | Run as this user. Trusted confidential clients only. |
+| `acting_sid` | Run as the user of this session. Confidential clients only; the session must be live and issued through the calling client. |
 
 Bodies may be `application/json`, `application/transit+json` or
 `application/edn`. The answer comes in the format `Accept` names, and in JSON
@@ -117,8 +117,8 @@ parents that have a match, or `"_join": "none"` to return only the parents
 that have no match. The relation's filters (field predicates, `_and`, `_or`, `_not`)
 decide what counts as a match, and only related rows you can
 read count: a row hidden from you looks absent. A `none` relation itself
-always comes back empty. `none` cannot be combined with `_maybe` and is
-refused by `slice`; any other `_join` value fails with `INVALID_JOIN`.
+always comes back empty. `none` is refused by `slice`; any other `_join`
+value fails with `INVALID_JOIN`.
 
 ### References
 
@@ -155,8 +155,7 @@ it. Other comparisons on a reference fail with `INVALID_FILTER`.
 | `field` | `{operator: value}`; several fields in one map must all match |
 | `_and`, `_or` | a list of filter maps |
 | `_not` | a filter map, negated |
-| `_maybe` | a filter map on a relation that does not drop parents |
-| `_order_by` | a list of `[field, "asc"\|"desc"]` pairs — always a list, so the order survives |
+| `_order_by` | a list of `[field, "asc"\|"desc"]` pairs or of `{field: direction}` maps — always a list, so the order survives |
 | `_limit`, `_offset` | paging |
 | `_distinct` | a list of fields |
 | `_join` | `"left"` (default), `"inner"` or `"none"` on a relation, see above |
@@ -164,6 +163,28 @@ it. Other comparisons on a reference fail with `INVALID_FILTER`.
 Operators: `_eq`, `_neq`, `_lt`, `_le`, `_gt`, `_ge`, `_in`, `_not_in`,
 `_like`, `_ilike` (case-insensitive), `_is_null`. In `_like` and `_ilike`, `%`
 and `_` are wildcards; `\%`, `\_` and `\\` match the character itself.
+
+An empty `_in` matches nothing and an empty `_not_in` excludes nothing, wherever
+they stand: at the root, on a relation, in a nested selection, inside `_and`,
+`_or` and `_not` (so `_not` over an empty `_not_in` matches nothing). A read
+leaves out a condition that was not sent — `{}`, a missing value, `null` on any
+operator but `_eq` and `_neq`, or an empty list on any operator but `_in`,
+`_not_in` — and reads on; `{"_eq": null}` tests for no value. A `purge` or
+`slice` refuses such a condition, see [Writing](#writing).
+
+A condition through a relation reads the same way: `owner.xid not in []`,
+`actors.name in null` and `actors: {}` leave the read as it was, they do not
+ask for a related row. Ask for one with `actors is not null`. A bare `null` on
+a relation is refused (`relation_args`), and so is a reference written without
+`xid` (`reference_by_xid`). A `purge` or `slice` refuses all of these as not sent.
+
+An `_order_by` that names no field (`[]`, `{}`) is no order.
+
+To sort by a field of a related record, write the entry as a map that follows
+the relation, to any depth: `[{"seq": "desc"}, {"owner": {"display_name": "asc"}}]`
+sorts by `seq`, then by the owner's name. Through a to-many relation `asc` sorts
+by the lowest related value and `desc` by the highest. A relation your roles may
+not read is refused (`INVALID_ORDER`).
 
 Text and enum fields sort the way people read them, the same on PostgreSQL and
 SQLite: case-insensitive first (case breaks ties), digits as numbers, accents by
@@ -262,6 +283,27 @@ not which related rows go. Narrow the related rows on the relation itself,
 `"tags": [{"args": {"name": {"_eq": "red"}}}]`. Filtering a purge through a
 relation it does not delete needs only read access to the related entity.
 
+A `purge` or `slice` acts only on what you send, and nothing is changed when it
+is refused (`INVALID_FILTER`):
+
+- A condition without a value is refused, not dropped (rule
+  [`not_sent`](ERRORS.md#not_sent)): `{}`, a missing value, `null` on any
+  operator but `_eq` and `_neq`, an empty list on any operator but `_in` and
+  `_not_in`, an empty `_and`, an `_and` or `_or` branch that is `{}` or `null`,
+  a `null` `_limit` or `_offset`. Dropping it would widen the call to more rows
+  than you asked for.
+- A `purge` needs a condition or a `_limit`, and a `slice` needs a condition on
+  the records it starts from or on the relation it cuts (rule
+  [`unbounded`](ERRORS.md#unbounded)). A condition that matches every row is not
+  a condition: an empty `_not_in`, an `_or` with such a branch (or with a branch
+  that holds only `_limit` or `_offset`), `_not` over an empty `_in`. A `_limit`
+  does not bound a `slice`. For a `purge`, a relation with `_join` `"inner"` or
+  `"none"` (XSQL `-rel`, `!rel`) scopes the records and counts.
+
+An empty `_in` is a condition: it matches nothing, so the call changes nothing.
+The same goes for an empty `_or`, and for `_not` over a condition that matches
+every row.
+
 ```json
 {"op": "stack", "entity": "user_rating",
  "data": {"value": 5, "movie": {"xid": "…"}}}
@@ -337,8 +379,9 @@ Branch on `error.code`; messages may change. An error with a `rule` carries
 | `ENTITY_FORBIDDEN`, `ATTRIBUTE_FORBIDDEN` | Your roles may not touch this entity, or write this attribute ([ACCESS.md](ACCESS.md)). |
 | `UNKNOWN_ENTITY`, `UNKNOWN_ATTRIBUTE` | Not in the model, or not visible to you. Carries a `hint` when a close name exists. |
 | `UNKNOWN_OPERATOR`, `BAD_ARGS_SHAPE` | A typo in `args`. |
-| `INVALID_JOIN` | `_join` is not `left`, `inner` or `none`, or `none` is used with `_maybe` or in `slice`. |
-| `INVALID_FILTER` | `slice` or `purge` root `args` filter through a relation the same call cuts or deletes, or a reference is compared to something other than an xid. |
+| `INVALID_ORDER` | `_order_by` gives a relation or reference a plain direction, an attribute a field map, or goes through a relation your roles may not read ([order_by_entry](ERRORS.md#order_by_entry)). |
+| `INVALID_JOIN` | `_join` is not `left`, `inner` or `none`, or `none` is used in `slice`. |
+| `INVALID_FILTER` | `slice` or `purge` root `args` filter through a relation the same call cuts or deletes, a `purge` or `slice` carries a condition without a value or nothing to bound it, or a reference is compared to something other than an xid. |
 | `UNIQUE_VIOLATION`, `NOT_NULL_VIOLATION`, `FK_VIOLATION`, `CHECK_VIOLATION`, `TYPE_CAST_FAILURE` | The database refused the write. |
 | `DELETE_FORBIDDEN` | The record exists but your access rules hide it. |
 | `ROW_FORBIDDEN` | The write changes a record your access rules let you see but not write. |
@@ -356,6 +399,16 @@ Use `watch` in an SDK. Underneath, `GET /data/events` is a server-sent event str
 of what changed, scoped by `POST /data/subscription/set`; the SDK re-runs your query
 on each event, so every refresh passes access rules again. Streams close after
 15 minutes and SDKs reconnect.
+
+A data item that carries `acting_sid` is checked when the set is applied, and the
+answer reports each session it changed: `{"ok": true, "sessions": {"<sid>": {"code": "SESSION_INACTIVE"}}}`
+(no `records`) means that session's whole group was dropped (`SESSION_NOT_FOUND`,
+`SESSION_INACTIVE`, `SESSION_CLIENT_MISMATCH`, `USER_INACTIVE`, `TARGET_FORBIDDEN`),
+and `{"<sid>": {"code": "RECORD_NOT_READABLE", "records": ["<xid>"]}}` means only
+those records were dropped. The other items in the set still apply. When a session
+is killed the stream pushes `{"type": "session/ended", "sid": "<sid>"}`; SDK watches
+of that session end with a `session/ended` sentinel, and a watch that lost records
+gets a `records/unreadable` sentinel.
 
 ## History
 

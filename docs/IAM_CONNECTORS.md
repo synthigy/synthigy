@@ -113,9 +113,9 @@ a connector type can be plain code:
       {:ok false :reason :error :error e})))
 ```
 
-Load the namespace before the first sign-in (list it in `SYNTHIGY_REQUIRE`
-under the portal) and add a connector of that type; its other settings arrive
-as the first argument:
+Load the namespace before the first sign-in (require it from your app's main
+namespace, see [Embedding](EMBEDDED.md)) and add a connector of that type; its
+other settings arrive as the first argument:
 
 ```clojure
 (connector/save-connector!

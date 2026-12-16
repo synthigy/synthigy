@@ -1885,6 +1885,9 @@
       offset (str "OFFSET " (long offset))
       :else nil))
 
+  (in-subquery-expr [_db column subquery]
+    (str column " = any(array(" subquery "))"))
+
   (placeholder-for-type [_db _field-type]
     "?")
 

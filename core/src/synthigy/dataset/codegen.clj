@@ -198,9 +198,15 @@
    so its buffer-level @namespace stays in it."
   [schema sources _params]
   (let [files (if (string? sources) [{:source sources}] sources)
-        ops   (into [] (mapcat file-ops) files)]
+        lint-schema (xschema/wire->lint (walk/stringify-keys schema))
+        ops   (into [] (mapcat (fn [file]
+                                 (try (file-ops file)
+                                      (catch clojure.lang.ExceptionInfo e
+                                        (check-lint! lint-schema file)
+                                        (throw e)))))
+                    files)]
     (check-program! ops)
-    (run! (partial check-lint! (xschema/wire->lint (walk/stringify-keys schema))) files)
+    (run! (partial check-lint! lint-schema) files)
     {:operations
      (mapv (fn [op]
              (if (:batch op)

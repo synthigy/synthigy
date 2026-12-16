@@ -13,7 +13,6 @@
   "JSON-RPC-over-stdio supervision channel, the same contract for a `clj -M` process and a released jar."
   (:require
     [clojure.string :as str]
-    [environ.core :refer [env]]
     [patcho.lifecycle :as lifecycle]
     [synthigy.boot :as boot]
     [synthigy.dataline :as dataline]
@@ -125,25 +124,8 @@
       (throw (ex-info (str "no db probe for backend '" db "' on this classpath")
                       {:code -32602})))))
 
-(defn env-list [k]
-  (seq (remove str/blank? (str/split (or (env k) "") #"[\s,]+"))))
-
-(defn app-modules
-  "The SYNTHIGY_MODULES start list, or nil when unset."
-  []
-  (some->> (env-list :synthigy-modules)
-           (mapv #(keyword (str/replace % #"^:" "")))))
-
 (register-method! "server.start"
   (fn [_]
-    ;; two modules of one dimension boot fine and then answer with the wrong backend — refuse
-    (when-let [dupes (not-empty (boot/duplicate-backends))]
-      (throw (ex-info (str "Classpath carries more than one backend module: "
-                           (str/join ", " (map (fn [[kind n]] (str n " " kind)) dupes))
-                           ". Exactly one engine, one audit, one log-store and one server adapter module belong "
-                           "on a launch classpath — the JVM would silently run whichever "
-                           "comes first.")
-                      {:code -32000 :duplicates dupes})))
     (cond
       (empty? @start-modules)
       (throw (ex-info "no start modules configured — serve! was called without :modules"
@@ -153,27 +135,27 @@
       {:success false :error (str "busy: " (:phase (progress)))}
 
       :else
-      ;; a failure answers {:success false …}, never throws — the daemon keeps the warm engine for diagnosis
+      ;; a failed boot answers success false, never a JSON-RPC error: the daemon ends the engine on one; duplicates alone throw
       (try
-        (boot/start! (or (app-modules) @start-modules)
-                     {:on-phase progress-phase! :namespaces (env-list :synthigy-require)})
+        (boot/start! @start-modules {:on-phase progress-phase!})
         (reset! start-error nil)
         {:success true :message "Server started"}
         (catch Throwable t
           (reset! start-error (boot/root-cause-message t))
-          (if (:legacy (ex-data t))
+          (cond
+            (:legacy (ex-data t))
             {:success false :legacy true :message (ex-message t)}
+
+            (:duplicates (ex-data t))
+            (throw (ex-info (ex-message t) (assoc (ex-data t) :code -32000)))
+
+            :else
             (do (log/error! {:id ::server-start-failed
                              :msg "server.start failed — engine stays warm for diagnosis"
                              :data {:action :starting :subject :http-server}}
                             t)
                 {:success false :error (boot/root-cause-message t)})))
         (finally (progress-finish!))))))
-
-(register-method! "server.stop"
-  (fn [_]
-    (run! lifecycle/stop! (filter lifecycle/module-info (cons (first @start-modules) (app-modules))))
-    {:success true :message "Server stopped"}))
 
 (register-method! "server.status"
   (fn [_]
@@ -336,7 +318,7 @@
 (defn call-portal
   "Ask the supervising portal to run `method`; answers its result, throws its error or after `timeout-ms`."
   [method params timeout-ms]
-  (when-not (log/supervised?)
+  (when-not (log/portal?)
     (throw (ex-info "No portal supervises this engine" {:code :no-portal})))
   (let [id (str "engine-" (swap! call-counter inc))
         answer (promise)]
@@ -368,7 +350,6 @@
   ([{:keys [modules]}]
    (when modules
      (reset! start-modules (vec modules)))
-   (try (require 'synthigy.supervisor.probe) (catch Throwable _))
    (when (nil? @serving)
      (let [rdr (java.io.BufferedReader.
                  (java.io.InputStreamReader. System/in "UTF-8"))

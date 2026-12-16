@@ -92,6 +92,14 @@ Optional and default exclude each other: `?q?:string="%"` is an error. A default
 means "filter with this value", optional means "don't filter at all". String defaults
 are always double-quoted: `?q:string="%"`, not `'%'` or a bare `%`.
 
+A list that is sent empty (`?ids?:string[]` with `[]`) is not left out: `xid in ?ids`
+matches nothing. `@purge` and `@slice` refuse an optional parameter anywhere in
+them (`PARAM_OPTIONAL_IN_DELETE`, also an error in the editor and in the code
+generator): a left-out parameter would drop its condition and the call would act
+on more rows than it was asked to. Over `/data` the refusal arrives as
+`XSQL_PARSE_ERROR` with the diagnostic and its position. Make it required,
+`?name:type`, or give it a default.
+
 ```
 ?since:int=1980
 ?q:string="%"

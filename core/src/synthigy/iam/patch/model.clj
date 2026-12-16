@@ -169,3 +169,35 @@
                (log/info {:id ::deploying-0-90-5 :data {:action :deploying :subject :synthigy-model :version "0.90.5"}}
                          "Deploying Synthigy model v0.90.5 (model format 3 stamps; Display Name off Group and Role)")
                (dataset/deploy! (dataset/current-synthigy-version)))
+
+(defn shipped-id
+  [xid]
+  (if (= :xid (id/key)) xid (id/nanoid->uuid xid)))
+
+(defn iam-admin-browses-sessions!
+  "IAM Admin stops owning OAuth Session and browses it: only the engine writes sessions."
+  []
+  (let [k (id/key)
+        role (shipped-id "KjfKzgD5YAK4RhbkCUbhD1")
+        session (shipped-id "P2G9jsr3FReSGAs1AfeErp")
+        owned (access/grant-field :iam/role->owned-entities)
+        browse (access/grant-field :iam/role->browse-entities)]
+    (when-let [r (dataset/get-entity :iam/user-role {k role} {k nil owned [{:selections {k nil}}]})]
+      (when (some #(= session (get % k)) (get r owned))
+        (dataset/sync-entity :iam/user-role {k role owned (vec (remove #(= session (get % k)) (get r owned)))})
+        (dataset/stack-entity :iam/user-role {k role browse [{k session}]})
+        (access/load-rules)
+        (log/info {:id ::iam-admin-browses-sessions
+                   :data {:action :migrated :subject :role-access :role role}}
+                  "IAM Admin browses OAuth Session instead of owning it")))))
+
+(patch/upgrade :synthigy/model
+               "0.90.6"
+               (log/info {:id ::deploying-0-90-6 :data {:action :deploying :subject :synthigy-model :version "0.90.6"}}
+                         "Deploying Synthigy model v0.90.6 (User Owner Group becomes the owner groups relation)")
+               (with-principal nil
+                 (let [pairs (dataset.patch/capture-owner-groups :iam/user)]
+                   (dataset/deploy! (dataset/current-synthigy-version))
+                   (dataset/reload)
+                   (dataset.patch/restore-owner-groups! :iam/user pairs)
+                   (iam-admin-browses-sessions!))))

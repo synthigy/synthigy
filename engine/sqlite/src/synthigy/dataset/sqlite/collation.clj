@@ -118,7 +118,7 @@
   "Swaps every pending string/enum column to COLLATE HUMAN in one transaction; returns table → columns."
   []
   (sqlite-db/with-writer
-   (fn [] (jdbc/with-transaction [tx (:datasource *db*)]
+   (fn [] (jdbc/with-transaction [tx (:writer *db*)]
     (let [pending (pending-columns tx)]
       (doseq [[table columns] pending]
         (swap-columns! tx table (zipmap (distinct columns) (repeat human-ddl)))

@@ -26,6 +26,7 @@
    [synthigy.timestamp :as ts])
   (:import
    [com.zaxxer.hikari HikariDataSource]
+   [com.zaxxer.hikari.metrics IMetricsTracker MetricsTrackerFactory]
    [java.sql Connection DriverManager ResultSet ResultSetMetaData Types]
    [java.time LocalDateTime]
    [org.postgresql.util PGobject PSQLException ServerErrorMessage]
@@ -72,6 +73,13 @@
               "Drainer pool connected")
     ds))
 
+(def wait-tracker
+  "Reports every connection wait to the running operation's counter."
+  (reify MetricsTrackerFactory
+    (create [_ _ _]
+      (reify IMetricsTracker
+        (recordConnectionAcquiredNanos [_ ns] (db/add-wait! ns))))))
+
 (defn connect
   "Connects to PostgreSQL server and returns HikariDataSource instance"
   [{:keys [host port user db password max-connections jit?]
@@ -92,7 +100,8 @@
                      (.setConnectionTestQuery "select 1")
                      (.setKeepaliveTime 30000)
                      (.setConnectionTimeout 30000)
-                     (.setValidationTimeout 5000))]
+                     (.setValidationTimeout 5000)
+                     (.setMetricsTrackerFactory wait-tracker))]
     (when-not (postgres-connected? datasource)
       (throw (ex-info "Couldn't connect to Postgres" data)))
     (log/info {:id ::connected :data {:user user :url url}}

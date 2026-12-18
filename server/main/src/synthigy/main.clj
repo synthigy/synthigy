@@ -45,7 +45,16 @@
     (boot/start-standalone! modules))
   @(promise))
 
+(defn carriers!
+  "Gives virtual threads 8 more carriers than SQLite connections unless the launcher set them; a SQLite query holds its carrier for its whole run."
+  []
+  (when-not (System/getProperty "jdk.virtualThreadScheduler.parallelism")
+    (let [pool (or (some-> (System/getenv "SQLITE_POOL_SIZE") parse-long) 16)]
+      (System/setProperty "jdk.virtualThreadScheduler.parallelism"
+                          (str (max (.availableProcessors (Runtime/getRuntime)) (+ pool 8)))))))
+
 (defn -main [& [profile]]
+  (carriers!)
   (let [modules (profiles (or profile "full"))]
     (when-not modules
       (binding [*out* *err*]

@@ -88,8 +88,8 @@
   (str/includes? trigger-name "_entity_audit_"))
 
 (defn sync-table-triggers!
-  "Brings one table's plug triggers to `desired` in one transaction; an unchanged trigger is never touched."
-  [tx table installed desired]
+  "Brings one table's plug triggers to `desired` in one transaction on `writer`; an unchanged trigger is never touched."
+  [writer table installed desired]
   (let [mine?   (fn [[_ spec]] (= table (:table spec)))
         stale   (for [[trigger spec] (filter mine? installed)
                       :when (not= spec (get desired trigger))]
@@ -99,7 +99,7 @@
                   spec)]
     (when (or (seq stale) (seq missing))
       (sqlite-db/with-writer
-       (fn [] (jdbc/with-transaction [t tx]
+       (fn [] (jdbc/with-transaction [t writer]
           (doseq [trigger stale]
             (jdbc/execute! t [(format "DROP TRIGGER IF EXISTS \"%s\"" trigger)]))
           (doseq [{:keys [sql]} missing]
@@ -380,6 +380,7 @@
 (def ^:private safety-poll-ms (long 10000))
 ;; pages handed back per idle poll — 8 MB at the 4 KB page size, never during a burst
 (def ^:private idle-vacuum-pages 2000)
+(def optimize-every-ms (* 60 60 1000))
 
 (defonce ^:private drainer-state (atom nil))
 
@@ -476,7 +477,7 @@
     (when (seq rows)
       (write! provider (mapv (fn [{:keys [seq ts payload]}] (assoc (->envelope ts payload) :seq seq)) rows))
       (sqlite-db/with-writer
-       (fn [] (jdbc/with-transaction [tx ds]
+       (fn [] (jdbc/with-transaction [tx (:writer db)]
           (jdbc/execute! tx [(str "DELETE FROM " pending " WHERE seq IN (" (str/join "," (map :seq rows)) ")")])))))
     (count rows)))
 
@@ -514,7 +515,7 @@
   "Sequence and publish until both queues are empty; true when audited rows went to pending."
   [db]
   (loop [audited? false]
-    (let [ds       (:datasource db)
+    (let [ds       (:writer db)
           claim    (fn [q] (sqlite-db/with-writer (fn [] (jdbc/with-transaction [tx ds] (claim-batch! tx (queues q))))))
           rel-envs (claim :relation)
           _        (publish! rel-envs)
@@ -581,29 +582,33 @@
                       :safety-poll-ms safety-poll-ms
                       :wake-source (.getName (class wake-source))}}
               "Plug drainer listening on WakeSource")
-    (loop [backoff-ms 0]
-      (when-not @stop?
-        (recur
-         (try
-           (case (wake/wait! wake-source safety-poll-ms)
-             :wakeup (when-not @stop? (when (drainer-tick! db) (.offer signal :persist)))
-             :poll   (when-not @stop?
-                       (drainer-tick! db)
-                       (.offer signal :persist)
-                       (sqlite-db/incremental-vacuum! db idle-vacuum-pages))
-             :stop   (reset! stop? true))
-           0
-           (catch InterruptedException _
-             (reset! stop? true)
-             0)
-           (catch Throwable e
-             (let [wait-ms (min 30000 (max 1000 (* 2 backoff-ms)))]
-               (log/error! {:id ::drain-loop-error
-                            :data {:action :draining :subject :delta :retry-ms wait-ms}}
-                           e)
-               (try (Thread/sleep (long wait-ms))
-                    (catch InterruptedException _ (reset! stop? true)))
-               wait-ms))))))
+    (let [next-optimize (volatile! (+ (System/currentTimeMillis) optimize-every-ms))]
+     (loop [backoff-ms 0]
+       (when-not @stop?
+         (recur
+          (try
+            (case (wake/wait! wake-source safety-poll-ms)
+              :wakeup (when-not @stop? (when (drainer-tick! db) (.offer signal :persist)))
+              :poll   (when-not @stop?
+                        (drainer-tick! db)
+                        (.offer signal :persist)
+                        (sqlite-db/incremental-vacuum! db idle-vacuum-pages))
+              :stop   (reset! stop? true))
+            (when (and (not @stop?) (<= (long @next-optimize) (System/currentTimeMillis)))
+              (vreset! next-optimize (+ (System/currentTimeMillis) optimize-every-ms))
+              (sqlite-db/optimize! db))
+            0
+            (catch InterruptedException _
+              (reset! stop? true)
+              0)
+            (catch Throwable e
+              (let [wait-ms (min 30000 (max 1000 (* 2 backoff-ms)))]
+                (log/error! {:id ::drain-loop-error
+                             :data {:action :draining :subject :delta :retry-ms wait-ms}}
+                            e)
+                (try (Thread/sleep (long wait-ms))
+                     (catch InterruptedException _ (reset! stop? true)))
+                wait-ms)))))))
     (catch Throwable e
       (log/error! {:id ::drainer-fatal} e))
     (finally
@@ -613,7 +618,7 @@
 
 (defn reconcile-relations!
   "Installs the queue and `_ctx` tables, then per-relation triggers across the deployed schema; idempotent."
-  [_db tx schema-relations]
+  [db tx schema-relations]
   (jdbc/execute! tx [delta-queue-ddl])
   (ensure-seq-column! tx "__relation_delta_queue")
   (jdbc/execute! tx [audit-ctx-ddl])
@@ -645,7 +650,7 @@
       (doseq [table (keys unique-by-table)]
         (ensure-xid-columns! tx table columns))
       (doseq [table (distinct (map :table (concat (vals desired) (vals installed))))]
-        (sync-table-triggers! tx table installed desired)))
+        (sync-table-triggers! (:writer db) table installed desired)))
     (doseq [rel (vals unique-by-table)]
       (try
         (backfill-xid-columns! tx rel)
@@ -656,7 +661,7 @@
 
 (defn reconcile-entities!
   "Installs the entity queue, then per-entity triggers across the deployed schema; idempotent."
-  [_db tx schema-entities]
+  [db tx schema-entities]
   (jdbc/execute! tx [entity-queue-ddl])
   (ensure-seq-column! tx "__entity_delta_queue")
   (let [pairs (cond
@@ -683,7 +688,7 @@
                         pairs)]
     (doseq [table (distinct (map :table (concat (vals desired) (vals installed))))]
       (try
-        (sync-table-triggers! tx table installed desired)
+        (sync-table-triggers! (:writer db) table installed desired)
         (catch Throwable e
           (log/error! {:id ::entity-trigger-install-failed
                        :data {:table table}} e)))))

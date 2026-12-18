@@ -3,6 +3,24 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.7.1] — 2026-12-18
+
+### Fixed
+- **SQLite writes up to 17x faster.** The engine never gathered planner statistics, so the row-level
+  security check on every write could take a full scan. Statistics are now refreshed at boot and every hour,
+  only for tables whose statistics are missing or stale.
+
+### Changed
+- **Heavy reads queue in their own lane.** The engine keeps a running average cost per XSQL document; a
+  request with reads that cost 25 ms or more takes one lane slot per such read, and the lane holds half the
+  database pool. Cheap reads and writes keep flowing while dashboards run; a heavy request past the lane's
+  wait budget gets `503` with `Retry-After`.
+- **Reads stop after 10 s.** `search`, `get`, `search-tree`, `get-tree` and `sql-template` past 10 s of
+  engine time end with `TIMEOUT`; time spent waiting for a connection does not count. Writes and deploys are
+  never cut off.
+- **`SQLITE_POOL_SIZE` defaults to 16** (was 8). SQLite writes use their own connection, outside that pool.
+- An XSQL document whose average cost passes 500 ms is logged once as slow.
+
 ## [0.7.0] — 2026-12-16
 
 ### Added

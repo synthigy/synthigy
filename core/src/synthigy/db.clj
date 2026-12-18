@@ -10,13 +10,29 @@
 ;   Commercial licensing: r.gersak@gmail.com  See COMMERCIAL.md.
 
 (ns synthigy.db
-  "Database abstraction protocols, records and global state.")
+  "Database abstraction protocols, records and global state."
+  (:import
+    [java.util.concurrent.atomic LongAdder]))
 
 ;;; ============================================================================
 ;;; Global State
 ;;; ============================================================================
 
 (defonce ^:dynamic *db* nil)
+
+(def ^:dynamic *waited*
+  "LongAdder of the nanoseconds the running operation waited for a connection or the write lock, or nil."
+  nil)
+
+(def ^:dynamic *deadline*
+  "System/nanoTime past which the running operation's statements are stopped, or nil."
+  nil)
+
+(defn add-wait!
+  "Adds `ns` waited nanoseconds to the running operation's counter, if one is bound."
+  [ns]
+  (when-let [^LongAdder w *waited*]
+    (.add w (long ns))))
 
 ;;; ============================================================================
 ;;; Database Abstraction Protocol
@@ -67,7 +83,7 @@
 ;;; ============================================================================
 
 (defrecord Postgres  [host port user db password max-connections datasource])
-(defrecord SQLite    [path datasource])
+(defrecord SQLite    [path datasource writer])
 (defrecord Cockroach [host port user db password max-connections datasource])
 
 ;;; ============================================================================

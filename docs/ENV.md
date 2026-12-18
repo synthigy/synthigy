@@ -52,7 +52,7 @@ The `sqlite` bundle keeps `synthigy.db` and `audit.db` in `<home>/db/`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `SQLITE_POOL_SIZE` | `8` | Most connections in the pool. |
+| `SQLITE_POOL_SIZE` | `16` | Most connections in the pool. |
 
 ## PostgreSQL
 

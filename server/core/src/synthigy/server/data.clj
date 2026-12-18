@@ -28,6 +28,7 @@
    [synthigy.json :as json]
    [synthigy.oauth.core :as oauth]
    [synthigy.oauth.authentication :as auth]
+   [synthigy.server.admission :as admission]
    [synthigy.server.negotiate :as negotiate]
    [synthigy.transit :as transit]
    [synthigy.wire :as wire]))
@@ -335,11 +336,16 @@
                                       :sid acting_sid
                                       :acting-as acting-xid}}
                               "Client acted as a user"))
-                  (format-response request 200
-                                   (update (engine/execute (cond-> (dissoc body :acting_as)
-                                                             acting-xid (assoc :acting_as acting-xid))
-                                                           (with-client iam))
-                                           :results #(wire/results (wire/key-fn key_format) %))))
+                  (let [run (fn [_]
+                              (format-response request 200
+                                               (update (engine/execute (cond-> (dissoc body :acting_as)
+                                                                         acting-xid (assoc :acting_as acting-xid))
+                                                                       (with-client iam))
+                                                       :results #(wire/results (wire/key-fn key_format) %))))
+                        heavy (count (filter #(some-> (engine/price-ms %) (>= admission/heavy-ms)) operations))]
+                    (if (pos? heavy)
+                      (admission/heavy heavy run request)
+                      (run request))))
                 (catch clojure.lang.ExceptionInfo e
                   (let [code (:code (ex-data e))
                         status (if (= code "USER_NOT_FOUND") 404 403)]

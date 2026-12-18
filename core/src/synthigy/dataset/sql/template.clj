@@ -914,6 +914,8 @@
         (:columns outer-scope))
        (catch clojure.lang.ExceptionInfo e (throw e))
        (catch Exception e
+         (when-let [t (when (instance? java.sql.SQLException e) (some-> db/*db* (db/translate-db-exception e)))]
+           (when (= "TIMEOUT" (:code (ex-data t))) (throw t)))
          ;; never leak a bare driver exception — the resolved SQL is the caller's only context
          (throw (ex-info (str "Template execution failed: " (ex-message e))
                          {:code "TEMPLATE_EXECUTION_ERROR"

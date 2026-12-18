@@ -1380,7 +1380,7 @@
                     (core/get-model this)
                     (core/map->ERDModel nil))
             projection (core/project global model)]
-        (transform-database (:datasource *db*) projection nil)
+        (transform-database (:writer *db*) projection nil)
         version)))
   (core/get-last-deployed
     ([this]

@@ -60,7 +60,7 @@
   [entity-id data stack?]
   (binding [sql-query/*fetch-mode* :serial]
     (let [r (sqlite-db/with-writer
-              (fn [] (with-open [connection (jdbc/get-connection (:datasource *db*))]
+              (fn [] (with-open [connection (jdbc/get-connection (:writer *db*))]
                        (jdbc/with-transaction [tx connection]
                          (plug/set-context! *db* tx)
                          (sql-query/set-entity tx (id/entity entity-id) data stack?)))))]
@@ -159,7 +159,7 @@
 (defn purge-entity
   ([entity-id args selection]
    (let [r (sqlite-db/with-writer
-              (fn [] (with-open [connection (jdbc/get-connection (:datasource *db*))]
+              (fn [] (with-open [connection (jdbc/get-connection (:writer *db*))]
              (jdbc/with-transaction [tx connection]
                (plug/set-context! *db* tx)
                (binding [*operation-rules* #{:purge :delete}]
@@ -409,7 +409,7 @@
   "RLS-scoped unique-key delete: true when deleted or missing, DELETE_FORBIDDEN when hidden."
   ([entity-id args]
    (let [r (sqlite-db/with-writer
-              (fn [] (with-open [connection (jdbc/get-connection (:datasource *db*))]
+              (fn [] (with-open [connection (jdbc/get-connection (:writer *db*))]
              (jdbc/with-transaction [tx connection]
                (plug/set-context! *db* tx)
                (if (sequential? args)
@@ -510,7 +510,7 @@
 (defn slice-entity
   ([entity-id args selection]
    (let [r (sqlite-db/with-writer
-              (fn [] (with-open [connection (jdbc/get-connection (:datasource *db*))]
+              (fn [] (with-open [connection (jdbc/get-connection (:writer *db*))]
              (jdbc/with-transaction [tx connection]
                (plug/set-context! *db* tx)
                (slice-entity tx entity-id args selection)))))]
@@ -621,7 +621,7 @@
   [f]
   (let [r (sqlite-db/with-writer
             (fn []
-              (with-open [connection (jdbc/get-connection (:datasource *db*))]
+              (with-open [connection (jdbc/get-connection (:writer *db*))]
                 (jdbc/with-transaction [tx connection]
                   (binding [lock/*op* true]
                     (plug/set-context! *db* tx))

@@ -42,7 +42,9 @@
    [synthigy.iam.context :as iam.context]
    [synthigy.iam.service-user :as service-user]
    [synthigy.xsql.api :as xsql]
-   [synthigy.xsql.program :as xsql-program]))
+   [synthigy.xsql.program :as xsql-program])
+  (:import
+   [java.util.concurrent.atomic AtomicLong LongAdder]))
 
 (defn normalize-op
   "Normalize an operation name to kebab-case; nil passes through."
@@ -350,13 +352,52 @@
                                          (xsql-program/lint doc nil))]
                      (if (seq errors)
                        {:errors errors}
-                       {:decls (xsql-program/parse-compiled doc)}))))]
+                       {:decls (xsql-program/parse-compiled doc)
+                        :cost (AtomicLong.)}))))]
     (log/debug {:id ::xsql-compiled
                 :data {:cache-hit? hit?
                        :elapsed-us (quot (- (System/nanoTime) t0) 1000)
                        :doc-bytes (count doc)}}
                "XSQL document resolved through cache")
     (cache/lookup c doc)))
+
+(defn record-cost!
+  "Fold one run's nanoseconds into a document's running average; 0 means it has not run."
+  [^AtomicLong cost ns]
+  (let [old (.get cost)
+        ns  (max 1 (long ns))]
+    (.set cost (if (zero? old) ns (+ old (quot (- ns old) 16))))))
+
+(def slow-ms
+  "A document whose running average crosses this is logged once as slow."
+  500)
+
+(def query-timeout-ms
+  "The longest one /data operation may run; past it the database stops the statement."
+  10000)
+
+(def capped-ops
+  "Ops that run under the time cap; writes and deploys never do, an interrupted write leaves the SQLite writer outside its transaction."
+  #{"search" "get" "search-tree" "get-tree" "sql-template"})
+
+(defn price-ms
+  "A request operation's running average engine time in ms, nil unless it is an XSQL read that has run."
+  [{:keys [op xsql]}]
+  (when (and (string? xsql) (= "xsql" (normalize-op op)))
+    (let [{:keys [decls ^AtomicLong cost]} (cache/lookup @xsql-doc-cache xsql)]
+      (when (and cost (not (write-op? (some #(when (:op %) %) decls))))
+        (let [ns (.get cost)]
+          (when (pos? ns) (/ ns 1e6)))))))
+
+(defn xsql-prices
+  "Every cached document's operation with its running average engine time in ms, nil until its first successful run."
+  []
+  (for [[_ {:keys [decls ^AtomicLong cost]}] @xsql-doc-cache
+        :when cost
+        :let [{:keys [op name namespace]} (some #(when (:op %) %) decls)
+              ns (.get cost)]]
+    {:namespace namespace :name name :op op
+     :ms (when (pos? ns) (/ ns 1e6))}))
 
 (defn coerce-xsql-op
   "Parse an xsql op's :xsql document and replace the synthetic :op \"xsql\" with
@@ -371,7 +412,7 @@
        (throw (ex-info (str "`xsql` operation derives " (name k)
                             " from the document — remove the explicit field")
                        {:code "BAD_OP" :rule "operation_shape" :field k}))))
-   (let [{:keys [decls errors]} (cached-xsql-program xsql)
+   (let [{:keys [decls errors cost]} (cached-xsql-program xsql)
          _ (when (seq errors)
              (let [{:keys [message from to]} (first errors)]
                ;; warn here, not at the cache-miss site — cached failures must still log
@@ -389,7 +430,7 @@
      (when (nil? compiled)
        (throw (ex-info "Empty XSQL operation document"
                        {:code "XSQL_PARSE_ERROR" :rule "operation_shape"})))
-     (let [base (-> ctx (dissoc :xsql) (assoc :op (:op compiled)))]
+     (let [base (-> ctx (dissoc :xsql) (assoc :op (:op compiled)) (vary-meta assoc ::cost cost ::decls decls))]
        (cond
          (:mutate compiled)
          (let [dv (:data-var compiled)]
@@ -1289,7 +1330,22 @@
           (process-operation
             [op]
             (let [started (System/currentTimeMillis)
-                  result  (run-op op)]
+                  t0      (System/nanoTime)
+                  cost    (::cost (meta op))
+                  waited  (LongAdder.)
+                  result  (binding [db/*waited*   waited
+                                    db/*deadline* (when (capped-ops (:op op)) (+ t0 (* 1000000 query-timeout-ms)))]
+                            (run-op op))]
+              (when (and cost (or (:ok result) (= "TIMEOUT" (get-in result [:error :code]))))
+                (let [before (.get ^AtomicLong cost)
+                      slow   (* 1000000 slow-ms)]
+                  (record-cost! cost (- (System/nanoTime) t0 (.sum waited)))
+                  (when (and (< before slow) (<= slow (.get ^AtomicLong cost)))
+                    (let [{:keys [name namespace op]} (some #(when (:op %) %) (::decls (meta op)))]
+                      (log/warn {:id ::slow-xsql
+                                 :data {:namespace namespace :name name :op op
+                                        :ms (/ (.get ^AtomicLong cost) 1e6)}}
+                                "XSQL document is slow")))))
               (maybe-audit-op! op started result)
               (cond-> result
                 (map? (:error result)) (update :error with-request-id))))]

@@ -64,28 +64,6 @@ Flags:
       --show                   print the merged keys to stderr before running (secrets masked)
 ```
 
-### `synthigy mcp`
-
-Run a stdio MCP server against the connected engine (no Studio needed)
-
-```
-synthigy mcp [flags]
-```
-
-Examples:
-
-```
-  synthigy mcp
-  synthigy mcp --allow-writes
-  synthigy --env .synthigy/prod.env mcp
-```
-
-Flags:
-
-```
-      --allow-writes   Enable data_write, app_deploy and iam_add_client (engine RBAC still applies)
-```
-
 ### `synthigy schema`
 
 The schema snapshot XSQL editor tooling reads

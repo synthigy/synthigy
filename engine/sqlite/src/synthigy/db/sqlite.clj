@@ -27,8 +27,10 @@
     [synthigy.log :as log])
   (:import
     [com.zaxxer.hikari HikariDataSource]
+    [com.zaxxer.hikari.metrics IMetricsTracker MetricsTrackerFactory]
     [java.sql ResultSet]
-    [org.sqlite SQLiteErrorCode SQLiteException]
+    [java.util.concurrent.atomic LongAdder]
+    [org.sqlite JDBC ProgressHandler SQLiteErrorCode SQLiteException]
     [synthigy.db SQLite])
   (:gen-class))
 
@@ -54,31 +56,71 @@
 (defonce writer (java.util.concurrent.locks.ReentrantLock. true))
 
 (defn with-writer
-  "Runs `f` holding the process-wide, first-come write lock of the SQLite database."
+  "Runs `f` holding the process-wide, first-come SQLite write lock; `f` takes its connection from `:writer`, never the read pool."
   [f]
-  (.lock ^java.util.concurrent.locks.ReentrantLock writer)
+  (let [t0 (System/nanoTime)]
+    (.lock ^java.util.concurrent.locks.ReentrantLock writer)
+    (db/add-wait! (- (System/nanoTime) t0)))
   (try (f) (finally (.unlock ^java.util.concurrent.locks.ReentrantLock writer))))
 
+(def wait-tracker
+  "Reports every connection wait to the running operation's counter."
+  (reify MetricsTrackerFactory
+    (create [_ _ _]
+      (reify IMetricsTracker
+        (recordConnectionAcquiredNanos [_ ns] (db/add-wait! ns))))))
+
+(def deadline-handler
+  "Stops the running statement once the operation's deadline, moved later by what it waited, has passed."
+  (proxy [ProgressHandler] []
+    (progress []
+      (if-let [d db/*deadline*]
+        (let [waited (if-let [^LongAdder w db/*waited*] (.sum w) 0)]
+          (if (pos? (- (System/nanoTime) (long d) waited)) 1 0))
+        0))))
+
+(defn deadline-source
+  "A DataSource of SQLite connections on `jdbc-url`, each carrying the deadline handler when `deadline?`."
+  [jdbc-url deadline?]
+  (let [connect #(cond-> (JDBC/createConnection jdbc-url (java.util.Properties.))
+                   deadline? (doto (ProgressHandler/setHandler 10000 deadline-handler)))]
+    (reify javax.sql.DataSource
+      (getConnection [_] (connect))
+      (getConnection [_ _ _] (connect))
+      (getLogWriter [_] nil)
+      (setLogWriter [_ _])
+      (setLoginTimeout [_ _])
+      (getLoginTimeout [_] 0)
+      (getParentLogger [_] (java.util.logging.Logger/getGlobal))
+      (unwrap [_ _] nil)
+      (isWrapperFor [_ _] false))))
+
+(defn pool
+  "A Hikari pool of at most `size` connections on `jdbc-url`; the writer's pool passes `deadline?` false."
+  ([jdbc-url size] (pool jdbc-url size true))
+  ([jdbc-url size deadline?]
+   (doto
+     (HikariDataSource.)
+     (.setDataSource (deadline-source jdbc-url deadline?))
+     (.setMaximumPoolSize size)
+     (.setMinimumIdle 0)
+     (.setConnectionTimeout 30000)
+     (.setIdleTimeout 600000)
+     (.setMaxLifetime 1800000)
+     (.setMetricsTrackerFactory wait-tracker)
+     ;; never drop this — FK enforcement is per connection, CASCADE is inert without it
+     (.setConnectionInitSql "PRAGMA foreign_keys = ON"))))
+
 (defn connect
-  "Opens a Hikari pool over the SQLite file at `path`; returns the SQLite record."
+  "Opens the read pool and the one-connection writer pool over the SQLite file at `path`; returns the SQLite record."
   [{:keys [path max-connections synchronous]
-    :or {max-connections 8 synchronous "NORMAL"}
+    :or {max-connections 16 synchronous "NORMAL"}
     :as config}]
   (log/info {:id ::connecting :data {:path path :synchronous synchronous}} "Connecting to SQLite database")
   (io/make-parents (str path))
   (let [jdbc-url (str "jdbc:sqlite:" path "?journal_mode=WAL&synchronous=" synchronous
                       "&busy_timeout=30000&transaction_mode=IMMEDIATE")
-        datasource (doto
-                     (HikariDataSource.)
-                     (.setDriverClassName "org.sqlite.JDBC")
-                     (.setJdbcUrl jdbc-url)
-                     (.setMaximumPoolSize max-connections)
-                     (.setMinimumIdle 0)
-                     (.setConnectionTimeout 30000)
-                     (.setIdleTimeout 600000)
-                     (.setMaxLifetime 1800000)
-                     ;; never drop this — FK enforcement is per connection, CASCADE is inert without it
-                     (.setConnectionInitSql "PRAGMA foreign_keys = ON"))]
+        datasource (pool jdbc-url max-connections)]
     (try
       (with-open [conn (jdbc/get-connection datasource)]
         (jdbc/execute-one! conn ["SELECT 1"]))
@@ -91,7 +133,7 @@
     (let [icu (human-version datasource)]
       (log/info {:id ::connected :data {:path path :pool-size max-connections :icu icu}}
                 "Connected to SQLite database")
-      (db/map->SQLite (assoc config :datasource datasource)))))
+      (db/map->SQLite (assoc config :datasource datasource :writer (pool jdbc-url 1 false))))))
 
 (defn from-env
   "SQLite connection config: the instance's db/synthigy.db, pool size from SQLITE_POOL_SIZE."
@@ -99,7 +141,7 @@
   (let [path (str synthigy.env/db-dir "/synthigy.db")]
     (log/info {:id ::path-from-env :data {:path path}} "SQLite database path")
     {:path path
-     :max-connections (Integer/parseInt (env :sqlite-pool-size "8"))
+     :max-connections (Integer/parseInt (env :sqlite-pool-size "16"))
      :synchronous "NORMAL"}))
 
 (defn freelist-count
@@ -127,6 +169,15 @@
               st (.createStatement c)]
     (.executeUpdate st (str "PRAGMA incremental_vacuum(" (long pages) ")"))))
 
+(defn optimize!
+  "Refreshes the planner statistics of every table whose statistics are missing or stale; cheap when none are."
+  [db]
+  (with-writer
+    (fn []
+      (with-open [c (jdbc/get-connection (:writer db))]
+        (jdbc/execute! c ["PRAGMA analysis_limit = 400"])
+        (jdbc/execute! c ["PRAGMA optimize = 0x10002"])))))
+
 (defn start
   "Connects and binds synthigy.db/*db* unless a SQLite backend is already bound."
   ([] (start (from-env)))
@@ -135,6 +186,7 @@
      (log/info {:id ::backend-starting :data {:action :starting :subject :db-backend}} "Starting SQLite backend...")
      (when-let [db (connect config)]
        (ensure-incremental-vacuum! db)
+       (optimize! db)
        (alter-var-root #'db/*db* (constantly db))
        (log/info {:id ::backend-started :data {:action :started :subject :db-backend}} "SQLite backend started")
        nil))))
@@ -333,12 +385,12 @@
             (ensure-lifecycle-table! db/*db*))
    :cleanup (fn []
               ;; DESTRUCTIVE — deletes the database file
-              (let [{:keys [path datasource]} db/*db*]
+              (let [{:keys [path datasource writer]} db/*db*]
                 (log/info {:id ::lifecycle-cleanup-delete :data {:path path}}
                           "SQLite cleanup - deleting database")
-                (when datasource
+                (doseq [^HikariDataSource ds [writer datasource] :when ds]
                   (try
-                    (.close datasource)
+                    (.close ds)
                     (catch Exception e
                       (log/warn {:id ::datasource-close-failed :error e}
                                 "Error closing datasource"))))
@@ -463,9 +515,12 @@
       (= "SQLITE_CONSTRAINT_TRIGGER" code)
       (ex-info detail {:code "GUARD_VIOLATION"})
 
-      (or (#{"SQLITE_BUSY" "SQLITE_LOCKED" "SQLITE_INTERRUPT"} code)
-          (str/includes? msg "SQLITE_BUSY")
-          (str/includes? msg "SQLITE_INTERRUPT"))
+      (or (= "SQLITE_INTERRUPT" code) (str/includes? msg "SQLITE_INTERRUPT"))
+      (ex-info "Query ran past the time limit"
+               {:code "TIMEOUT"})
+
+      (or (#{"SQLITE_BUSY" "SQLITE_LOCKED"} code)
+          (str/includes? msg "SQLITE_BUSY"))
       (ex-info "Database statement timed out"
                {:code "TIMEOUT" :retryable true})
 

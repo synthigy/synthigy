@@ -16,13 +16,17 @@
    [synthigy.json :as json])
   (:import
    [java.util.concurrent Semaphore TimeUnit]
-   [java.util.concurrent.atomic AtomicInteger AtomicLong]))
+   [java.util.concurrent.atomic AtomicBoolean AtomicInteger AtomicLong]))
 
 (def wait-ms 10000)
 
 (def budget-ms 5000)
 
 (def fallback-permits 40)
+
+(def heavy-ms 25.0)
+
+(def ^:dynamic *door* nil)
 
 (defn busy-response
   ([] (busy-response 1))
@@ -61,27 +65,39 @@
 
 (defonce gate (atom nil))
 
-(defn the-gate
-  "The shared gate, sized at twice the current database pool; a new pool gets a new gate."
-  []
+(defonce heavy-gate (atom nil))
+
+(defn pool-gate
+  "The gate held in atom `a`, sized by `permits-of` the current database pool size (nil when unknown); a new pool gets a new gate."
+  [a permits-of]
   (let [ds (some-> db/*db* :datasource)
         current? #(and % (identical? ds (:datasource %)))]
-    (or (when (current? @gate) @gate)
-        (let [fresh (assoc (make-gate (if-let [n (pool-size ds)] (* 2 n) fallback-permits))
-                           :datasource ds)]
-          (swap! gate #(if (current? %) % fresh))))))
+    (or (when (current? @a) @a)
+        (let [fresh (assoc (make-gate (permits-of (pool-size ds))) :datasource ds)]
+          (swap! a #(if (current? %) % fresh))))))
+
+(defn the-gate
+  "The door: every database-bound request, at twice the database pool."
+  []
+  (pool-gate gate #(if % (* 2 %) fallback-permits)))
+
+(defn the-heavy-gate
+  "The heavy lane: half the database pool, so the other half is always left for light requests."
+  []
+  (pool-gate heavy-gate #(if % (max 1 (quot % 2)) (quot fallback-permits 4))))
 
 (defn enter?
-  [{:keys [^Semaphore semaphore ^AtomicInteger waiting max-waiting] :as gate} wait-ms budget-ms]
-  (try
-    (or (.tryAcquire semaphore 0 TimeUnit/MILLISECONDS)
-        (let [position (.incrementAndGet waiting)]
-          (try
-            (boolean (and (<= position max-waiting)
-                          (<= (estimated-wait-ms gate position) budget-ms)
-                          (.tryAcquire semaphore (long wait-ms) TimeUnit/MILLISECONDS)))
-            (finally (.decrementAndGet waiting)))))
-    (catch InterruptedException _ false)))
+  ([gate wait-ms budget-ms] (enter? gate 1 wait-ms budget-ms))
+  ([{:keys [^Semaphore semaphore ^AtomicInteger waiting max-waiting] :as gate} n wait-ms budget-ms]
+   (try
+     (or (.tryAcquire semaphore (int n) 0 TimeUnit/MILLISECONDS)
+         (let [position (.incrementAndGet waiting)]
+           (try
+             (boolean (and (<= position max-waiting)
+                           (<= (estimated-wait-ms gate position) budget-ms)
+                           (.tryAcquire semaphore (int n) (long wait-ms) TimeUnit/MILLISECONDS)))
+             (finally (.decrementAndGet waiting)))))
+     (catch InterruptedException _ false))))
 
 (defn retry-after-s
   [{:keys [^AtomicInteger waiting] :as gate}]
@@ -90,14 +106,33 @@
 (defn admit
   "Run `handler` once `gate` lets the request in within `wait-ms`; answer busy at once when the estimated wait exceeds `budget-ms`."
   ([gate wait-ms handler request] (admit gate wait-ms budget-ms handler request))
-  ([gate wait-ms budget-ms handler request]
-   (if (enter? gate wait-ms budget-ms)
-     (let [t0 (System/nanoTime)]
-       (try (handler request)
+  ([gate wait-ms budget-ms handler request] (admit gate 1 wait-ms budget-ms handler request))
+  ([gate n wait-ms budget-ms handler request]
+   (if (enter? gate n wait-ms budget-ms)
+     (let [t0 (System/nanoTime)
+           held (AtomicBoolean. true)]
+       (try (binding [*door* {:gate gate :held held}]
+              (handler request))
             (finally
-              (record-service! gate (- (System/nanoTime) t0))
-              (.release ^Semaphore (:semaphore gate)))))
+              (when (.compareAndSet held true false)
+                (record-service! gate (- (System/nanoTime) t0))
+                (.release ^Semaphore (:semaphore gate) (int n))))))
      (busy-response (retry-after-s gate)))))
+
+(defn leave-door!
+  "Gives the running request's door slot back, at most once."
+  []
+  (when-let [{:keys [gate ^AtomicBoolean held]} *door*]
+    (when (.compareAndSet held true false)
+      (.release ^Semaphore (:semaphore gate)))))
+
+(defn heavy
+  "Runs `handler` in the heavy lane holding one slot per heavy read, at most the whole lane; the door slot goes back first."
+  ([handler request] (heavy 1 handler request))
+  ([n handler request]
+   (leave-door!)
+   (let [gate (the-heavy-gate)]
+     (admit gate (min (max 1 n) (:permits gate)) wait-ms budget-ms handler request))))
 
 (defn wrap
   "Ring handler that admits requests through the shared gate."

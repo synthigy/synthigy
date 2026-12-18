@@ -54,7 +54,7 @@
   (plug/stop-drainer! db/*db*)
   (try
     (sqlite-db/with-writer
-     (fn [] (jdbc/with-transaction [tx (:datasource db/*db*)]
+     (fn [] (jdbc/with-transaction [tx (:writer db/*db*)]
         (plug/strip-all! db/*db* tx))))
     (catch Throwable e
       (log/warn {:id ::strip-on-stop-failed

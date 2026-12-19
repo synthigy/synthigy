@@ -16,6 +16,7 @@
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [clojure.core.cache :as cache]
    [synthigy.log :as log]
    [patcho.lifecycle :as lifecycle]
    [synthigy.dataset :as dataset]
@@ -307,6 +308,15 @@
     iam (assoc :client (delay (when-let [id (get-in iam [:claims :client_id])]
                                 {:id id :may_act (nil? (auth/client-refusal iam))})))))
 
+(defn client-key
+  "Whose share of the door a request takes: the user behind an already known session of this client, else the token's principal, else the peer."
+  [request iam acting-sid]
+  (let [{:keys [user client active]} (when acting-sid (cache/lookup @oauth/acting-sessions acting-sid))]
+    (cond
+      (and user active (= client (get-in iam [:claims :client_id]))) user
+      iam (or (get-in iam [:principal :xid]) (get-in iam [:claims :sub]))
+      :else (:remote-addr request))))
+
 (defn plane-handler
   "Shared Ring handler body for /data and /logs; endpoint gates which ops the
    batch may carry."
@@ -327,6 +337,8 @@
                                                     :code "NO_OPERATIONS"}})
             (if-let [violation (or (acting-violation body) (endpoint-op-violation endpoint operations))]
               (format-response request 400 {:error violation})
+              ((if (= endpoint :data) (partial admission/admit-as (client-key request iam acting_sid)) (fn [f r] (f r)))
+               (fn [_]
               (try
                 (let [acting-xid (when acting_sid (auth/acting iam acting_sid))]
                   (when acting-xid
@@ -361,7 +373,8 @@
                                 e)
                     (format-response request 500
                                      {:error {:message clean
-                                              :code "INTERNAL_ERROR"}}))))))))))))
+                                              :code "INTERNAL_ERROR"}})))))
+               request)))))))))
 
 (defn handler
   "Ring handler for the /data endpoint — the DATA plane; observability ops are

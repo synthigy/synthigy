@@ -15,8 +15,9 @@
    [synthigy.db :as db]
    [synthigy.json :as json])
   (:import
-   [java.util.concurrent Semaphore TimeUnit]
-   [java.util.concurrent.atomic AtomicBoolean AtomicInteger AtomicLong]))
+   [java.util.concurrent ConcurrentHashMap Semaphore TimeUnit]
+   [java.util.concurrent.atomic AtomicBoolean AtomicInteger AtomicLong]
+   [java.util.function BiFunction]))
 
 (def wait-ms 10000)
 
@@ -25,6 +26,8 @@
 (def fallback-permits 40)
 
 (def heavy-ms 25.0)
+
+(def client-share 4)
 
 (def ^:dynamic *door* nil)
 
@@ -126,13 +129,47 @@
     (when (.compareAndSet held true false)
       (.release ^Semaphore (:semaphore gate)))))
 
+(defonce in-flight (ConcurrentHashMap.))
+
+(defonce heavy-in-flight (ConcurrentHashMap.))
+
+(def ^:dynamic *client* nil)
+
+(def ^BiFunction add (reify BiFunction (apply [_ a b] (+ (long a) (long b)))))
+
+(defn contended?
+  [{:keys [^Semaphore semaphore ^AtomicInteger waiting]}]
+  (or (pos? (.get waiting)) (zero? (.availablePermits semaphore))))
+
+(defn client-cap
+  [gate]
+  (max 1 (quot (:permits gate) client-share)))
+
+(defn admit-share
+  "Runs `handler` through `gate` holding `n` slots as `client`, counted in `counts`: while the gate is contended, a client already holding its quarter is refused."
+  [gate ^ConcurrentHashMap counts client n handler request]
+  (let [client (or client ::unknown)
+        k (long (.merge counts client (long n) add))]
+    (try
+      (if (and (> k (client-cap gate)) (> k (long n)) (contended? gate))
+        (busy-response (retry-after-s gate))
+        (binding [*client* client]
+          (admit gate n wait-ms budget-ms handler request)))
+      (finally
+        (.computeIfPresent counts client (reify BiFunction (apply [_ _ v] (let [x (- (long v) (long n))] (when (pos? x) x)))))))))
+
+(defn admit-as
+  "Runs `handler` through the door as `client`: while the door is contended, one client has at most a quarter of it in flight."
+  ([client handler request] (admit-as (the-gate) client handler request))
+  ([gate client handler request] (admit-share gate in-flight client 1 handler request)))
+
 (defn heavy
   "Runs `handler` in the heavy lane holding one slot per heavy read, at most the whole lane; the door slot goes back first."
   ([handler request] (heavy 1 handler request))
   ([n handler request]
    (leave-door!)
    (let [gate (the-heavy-gate)]
-     (admit gate (min (max 1 n) (:permits gate)) wait-ms budget-ms handler request))))
+     (admit-share gate heavy-in-flight *client* (min (max 1 n) (:permits gate)) handler request))))
 
 (defn wrap
   "Ring handler that admits requests through the shared gate."

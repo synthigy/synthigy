@@ -19,7 +19,6 @@
    [synthigy.log :as log]
    [synthigy.oauth.handlers :as oauth]
    [synthigy.oauth.page.custom :as login-page]
-   [synthigy.server.admission :as admission]
    [synthigy.server.data :as data]
    [synthigy.server.docs :as docs]
    [synthigy.server.health :as health]
@@ -176,7 +175,7 @@
      ["/.well-known/synthigy" :get #'info/handler]
      ["/health" :get (health/handler [:synthigy/dataset :synthigy/iam])]
 
-     ["/data" :post (admission/wrap #'data/handler)]
+     ["/data" :post #'data/handler]
 
      ["/logs" :post #'data/logs-handler]
 
@@ -205,7 +204,7 @@
     [["/info" :get info-handler]
      ["/.well-known/synthigy" :get #'info/handler]
      ["/health" :get (health/handler [:synthigy/dataset])]
-     ["/data" :post (admission/wrap #'data/handler)]
+     ["/data" :post #'data/handler]
      ["/logs" :post #'data/logs-handler]
      ["/schema" :get #'data/schema-handler]
      ["/lint" :post #'data/lint-handler]

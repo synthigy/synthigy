@@ -3,6 +3,15 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.7.2] - 2026-12-19
+
+### Changed
+- **One client cannot starve the others.** While the engine is busy, one client (a user, or a confidential
+  client calling with its own token) has at most a quarter of the engine's request slots and of the heavy-read
+  lane; past that it gets `503` with `Retry-After` at once, and other clients keep their turn. An idle engine
+  still serves one client at full speed. A confidential client serving many users should act through their
+  sessions (`acting_sid`): each user then counts on their own.
+
 ## [0.7.1] — 2026-12-18
 
 ### Fixed

@@ -261,7 +261,7 @@
       (let [that-relations (get-relations projection)
             this-relations (distinct
                              (mapcat
-                               (comp normalize-relation #(focus-entity-relations this %))
+                               #(map normalize-relation (focus-entity-relations this %))
                                (filter entity-changed? (get-entities projection))))
             that-relation-ids (set (map id/extract that-relations))
             target-relations (remove
@@ -272,12 +272,12 @@
                   to :to
                   :as r}]
             (let [id (id/extract r)
-                  from-id (id/extract from)
-                  to-id (id/extract to)
-                  from (get-entity projection from-id)
-                  to (get-entity projection to-id)]
+                  endpoint #(or (get-entity m %) (get-entity this %))
+                  from (endpoint (id/extract from))
+                  to (endpoint (id/extract to))]
               (if (and from to)
-                (let [from-name-change (:name (dataset/diff from))
+                (let [m (reduce #(cond-> %1 (nil? (get-entity %1 (id/extract %2))) (set-entity %2)) m [from to])
+                      from-name-change (:name (dataset/diff from))
                       to-name-change (:name (dataset/diff to))
                       relation-projection (dataset/project (get-relation this id)
                                                            (-> r
@@ -358,9 +358,8 @@
   [projected deployed candidate]
   (when projected
     (let [removed-attrs? (fn [eid]
-                           (seq (removed-attributes
-                                 (when deployed (get-entity deployed eid))
-                                 (when candidate (get-entity candidate eid)))))
+                           (when-let [c (some-> candidate (get-entity eid))]
+                             (seq (removed-attributes (some-> deployed (get-entity eid)) c))))
           entity-projections (into {}
                                    (keep (fn [e]
                                            (let [eid (id/extract e)

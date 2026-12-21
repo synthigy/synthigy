@@ -94,8 +94,9 @@
 (def spool-dir (str env/home "/files/.spool"))
 
 (defn spool!
-  "Copy `in` to a temp file while hashing; returns {:file :size :sha256}."
-  [^InputStream in]
+  "Copy `in` to a temp file while hashing; returns {:file :size :sha256}, or throws ::too-large past `limit` bytes."
+  ([in] (spool! in nil))
+  ([^InputStream in limit]
   (private-dirs! spool-dir)
   (let [f (File/createTempFile "up-" ".part" (File. ^String spool-dir))
         md (MessageDigest/getInstance "SHA-256")
@@ -109,12 +110,15 @@
               {:file f
                :size total
                :sha256 (.formatHex (HexFormat/of) (.digest md))}
-              (do (.update md buf 0 n)
-                  (.write out buf 0 n)
-                  (recur (+ total n)))))))
+              (let [total (+ total n)]
+                (when (and limit (> total limit))
+                  (throw (ex-info (str "The upload is over " limit " bytes") {:type ::too-large :limit limit})))
+                (.update md buf 0 n)
+                (.write out buf 0 n)
+                (recur total))))))
       (catch Throwable t
         (.delete f)
-        (throw t)))))
+        (throw t))))))
 
 (defn discard!
   [{:keys [^File file]}]

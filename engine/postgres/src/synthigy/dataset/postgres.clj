@@ -171,6 +171,10 @@
 (defn normalized-enum-value [value]
   (clojure.string/replace value #"-|\s" "_"))
 
+(defn unique-constraint-name [table idx]
+  (let [suffix (str "_eucg_" idx)]
+    (str (subs table 0 (min (count table) (- 63 (count suffix)))) suffix)))
+
 (defn generate-entity-ddl
   "For given model and entity returns entity table DDL"
   [{n :name
@@ -187,7 +191,7 @@
                  (when (not-empty ids)
                    (format
                     "constraint \"%s\" unique(%s)"
-                    (str table "_eucg_" idx)
+                    (unique-constraint-name table idx)
                     (clojure.string/join
                      ","
                      (map
@@ -437,6 +441,35 @@
     [(format "ALTER TABLE \"%s\" DROP COLUMN IF EXISTS %s CASCADE"
              table-name column-name)]))
 
+(defn sql-literal [s]
+  (str "'" (str/replace s "'" "''") "'"))
+
+(defn rename-table-objects-ddl
+  "Renames `table`'s `<old-table>_*` constraints and indexes and its `_eid` sequence, as the catalog has them."
+  [old-table table]
+  (format
+   "do $$ declare o text := %s; t text := %s; c text; r text; begin
+for c in select conname from pg_constraint where conrelid = quote_ident(t)::regclass and left(conname, length(o)) = o loop
+r := substr(c, length(o) + 1);
+execute format('alter table %%I rename constraint %%I to %%I', t, c, left(t, 62 - length(r)) || '_' || r); end loop;
+for c in select i.relname from pg_index x join pg_class i on i.oid = x.indexrelid where x.indrelid = quote_ident(t)::regclass and left(i.relname, length(o)) = o and not exists (select 1 from pg_constraint k where k.conindid = x.indexrelid) loop
+r := substr(c, length(o) + 1);
+execute format('alter index %%I rename to %%I', c, left(t, 62 - length(r)) || '_' || r); end loop;
+c := pg_get_serial_sequence(quote_ident(t), '_eid');
+if c is not null then execute format('alter sequence %%s rename to %%I', c, left(t, 54) || '__eid_seq'); end if;
+end $$"
+   (sql-literal (str old-table "_")) (sql-literal table)))
+
+(defn drop-unique-groups-ddl
+  "Drops every unique-group constraint `table` has, by catalog name."
+  [table]
+  (format
+   "do $$ declare t text := %s; c text; begin
+for c in select conname from pg_constraint where conrelid = quote_ident(t)::regclass and contype = 'u' and conname ~ '_(eucg_[0-9]*|eucg|euc|eu|e)?$' loop
+execute format('alter table %%I drop constraint %%I', t, c); end loop;
+end $$"
+   (sql-literal table)))
+
 (defn entity-delta->ddl
   [{:keys [attributes]
     :as entity}]
@@ -447,8 +480,6 @@
         old-constraints (get-in old-entity [:configuration :constraints :unique])
         ;; never diff against the old side — `suppress` carries the NEW :active flags
         new-unique (core/unique-constraints-indexed entity)
-        raw-groups (max (count (get-in entity [:configuration :constraints :unique]))
-                        (count old-constraints))
         group-members (into #{}
                             (comp cat cat)
                             [(get-in entity [:configuration :constraints :unique])
@@ -468,44 +499,26 @@
                  (reduce into [])
                  (remove #(or (nil? %) (and (string? %) (str/blank? %))))
                  vec)
-      (:name diff)
+      (not= old-table table)
       (into
-       (cond->
-        [(format "alter table \"%s\" rename to \"%s\"" old-table table)
-         (format "alter table \"%s\" rename constraint \"%s_pkey\" to \"%s_pkey\"" table old-table table)
-         (format "alter table \"%s\" rename constraint \"%s_%s_key\" to \"%s_%s_key\"" table old-table (id/field) table (id/field))
-         (format "alter sequence \"%s__eid_seq\" rename to \"%s__eid_seq\"" old-table table)]
-         (some? old-constraints)
-         (into
-          (map-indexed
-           (fn [idx _]
-             (let [constraint (str "_eucg_" idx)]
-               (format
-                "alter table \"%s\" rename constraint \"%s%s\" to \"%s%s\""
-                table old-table constraint
-                table constraint)))
-           old-constraints))))
+       [(format "alter table \"%s\" rename to \"%s\"" old-table table)
+        (rename-table-objects-ddl old-table table)])
       ;; second arm is load-bearing: deactivation leaves the constraints config untouched
       (or (-> diff :configuration :constraints)
           (some #(group-members (id/extract %)) (:attributes diff)))
       (into
-       (reduce
-        (fn [statements idx]
-          (let [n (get new-unique idx)
-                constraint (str table "_eucg_" idx)
-                statements (conj statements
-                                 (format "alter table \"%s\" drop constraint if exists %s"
-                                         table constraint))]
-            (cond-> statements
-              (seq n)
-              (conj (format "alter table \"%s\" add constraint %s unique(%s)"
-                            table constraint
-                            (str/join "," (map #(-> (core/get-attribute entity %)
-                                                    :name
-                                                    column-name)
-                                               n)))))))
-        []
-        (range raw-groups))))))
+       (cons
+        (drop-unique-groups-ddl table)
+        (keep-indexed
+         (fn [idx n]
+           (when (seq n)
+             (format "alter table \"%s\" add constraint \"%s\" unique(%s)"
+                     table (unique-constraint-name table idx)
+                     (str/join "," (map #(-> (core/get-attribute entity %)
+                                             :name
+                                             column-name)
+                                        n)))))
+         new-unique))))))
 
 (defn transform-relation
   [tx {:keys [from to]
@@ -515,8 +528,6 @@
           _ (log/trace {:id ::relation-transforming
                         :data {:diff diff :from (pr-str from) :to (pr-str to)}}
                        "Transforming relation")
-          from-diff (:from diff)
-          to-diff (:to diff)
           old-from (core/suppress from)
           old-to (core/suppress to)
           old-relation (core/suppress relation)
@@ -586,7 +597,7 @@
                          :new-index-name new-tidx
                          :sql sql}
                         e)))))))
-      (when (:name to-diff)
+      (when (not= (entity->relation-field old-to) (entity->relation-field to))
         (let [o (entity->relation-field old-to)
               n (entity->relation-field to)
               sql (format
@@ -614,7 +625,7 @@
                        :new-column-name n
                        :sql sql}
                       e))))))
-      (when (:name from-diff)
+      (when (not= (entity->relation-field old-from) (entity->relation-field from))
         (let [o (entity->relation-field old-from)
               n (entity->relation-field from)
               sql (format

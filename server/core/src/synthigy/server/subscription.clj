@@ -14,6 +14,7 @@
   (:require
    [clojure.core.async :as async]
    [clojure.set :as set]
+   [clojure.string :as str]
    [synthigy.log :as log]
    [synthigy.dataset :as dataset]
    [synthigy.dataset.access :as daccess]
@@ -29,10 +30,11 @@
    [synthigy.traffic :as traffic]
    [synthigy.engine :as engine]
    [synthigy.server.data :as data]
-   [synthigy.server.subscriptions.replay :as replay]
    [patcho.lifecycle :as lifecycle])
   (:import
-   [java.time Instant]))
+   [java.time Instant]
+   [java.util LinkedHashMap]
+   [java.util.concurrent ScheduledFuture ScheduledThreadPoolExecutor ThreadFactory TimeUnit]))
 
 (declare ensure-delta-loop! ensure-model-loop! cleanup-identity! clear-subscriptions!
          ensure-model-chan fan-out!)
@@ -56,6 +58,110 @@
 (defonce ^:private loops (atom {}))
 
 (defonce ^:private stream-sessions (atom {}))
+
+(defonce ^:private stream-logins (atom {}))
+
+(defonce ^:private outboxes (atom {}))
+
+(defonce ^:private expiries (atom {}))
+
+(defonce ^:private pings (atom {}))
+
+;;; ============================================================================
+;;; Pending changes: one entry per record, merged, never dropped
+;;; ============================================================================
+
+(defn pending
+  "A per-record merge map plus a one-slot wake channel."
+  ([] (pending (async/chan (async/dropping-buffer 1))))
+  ([wake] {:map (LinkedHashMap.) :wake wake}))
+
+(defn pending-put!
+  "Fold item into the entry under k; an empty fold removes the entry."
+  [{:keys [^LinkedHashMap map wake]} k item fold]
+  (locking map
+    (let [v (fold (.get map k) item)]
+      (if (seq v) (.put map k v) (.remove map k))))
+  (async/offer! wake true))
+
+(defn pending-drain!
+  [{:keys [^LinkedHashMap map]}]
+  (locking map
+    (let [out (into [] cat (.values map))]
+      (.clear map)
+      out)))
+
+(defn pending-size
+  [{:keys [^LinkedHashMap map]}]
+  (locking map (.size map)))
+
+(defn change-type [x]
+  (keyword (or (get-in x [:delta :type]) (get-in x [:data :type]))))
+
+(defn change-op [x]
+  (some-> (change-type x) name))
+
+(defn change-path [x]
+  (if (:delta x) [:delta :data] [:data]))
+
+(defn mark-merged [x]
+  (if (:delta x) (assoc x :merged true) (assoc-in x [:data :merged] true)))
+
+(defn fold-change
+  "Append one record or link change; only an update after an update merges, keeping the first before and marked merged."
+  [changes change]
+  (let [prev (peek changes)
+        path (change-path change)]
+    (if (and prev (= "update" (change-op prev) (change-op change)))
+      (conj (pop changes) (-> (if (contains? (get-in prev path) :before)
+                                (assoc-in change (conj path :before) (get-in prev (conj path :before)))
+                                (update-in change path dissoc :before))
+                              mark-merged))
+      (conj (or changes []) change))))
+
+(defn envelope-key
+  [envelope]
+  (let [data (get-in envelope [:delta :data])]
+    (if (= "relation" (some-> envelope :delta :type namespace))
+      [:link (:element envelope) (:from-xid data) (:to-xid data)]
+      [:record (:entity-xid data) (:record-xid data)])))
+
+(defn event-key
+  [{:keys [event data]}]
+  (let [t (:type data)]
+    (cond
+      (not= event "data")                                   [:once (Object.)]
+      (and (string? t) (str/starts-with? t "record/"))      [:record (:record-xid data)]
+      (#{"relation/link" "relation/unlink"} t)              (into [:link] (:data data))
+      (= t "entity/touched")                                [:entity (:entity data)]
+      (= t "relation/touched")                              [:relation (:relation data)]
+      :else                                                 [:once (Object.)])))
+
+(declare merge-entity-pokes)
+
+(defn fold-event
+  [k]
+  (case (first k)
+    (:record :link) fold-change
+    :entity         (fn [old ev] [(merge-entity-pokes (conj (or old []) ev))])
+    :relation       (fn [_ ev] [ev])
+    (fn [old ev] (conj (or old []) ev))))
+
+(def max-outbox
+  "Pending entries one stream may hold before it is closed so its client reconnects."
+  10000)
+
+(def ping-timeout-ms
+  "Silence after which a stream that has pinged is closed."
+  300000)
+
+(def max-streams
+  "Open SSE streams one user may hold per client."
+  32)
+
+(def max-records
+  "Distinct records one session's data subscriptions (own, or one acting_sid) may watch."
+  10000)
 
 (defn claim-loop!
   "Claim the loop slot for [identity-key kind]; the winner gets a token that only it can release with."
@@ -124,27 +230,14 @@
   [identity-key]
   [::data identity-key])
 
-(def ^:private max-data-resyncs 5)
-
-(defn ensure-batch-chan
-  "Per-identity FIXED-buffer channel for incoming envelopes; also lazily
-   allocates the resync atoms (:lagged/:last-seq/:resyncs)."
+(defn ensure-data-pending
   [identity-key]
-  (-> (swap! subscriptions-state update-in [identity-key :data]
-             (fn [d]
-               (cond-> (or d {})
-                 (nil? (:batch-chan d)) (assoc :batch-chan (async/chan 100))
-                 (nil? (:lagged d))     (assoc :lagged   (atom false))
-                 (nil? (:last-seq d))   (assoc :last-seq (atom 0))
-                 (nil? (:resyncs d))    (assoc :resyncs  (atom 0)))))
-      (get-in [identity-key :data :batch-chan])))
+  (-> (swap! subscriptions-state update-in [identity-key :data :pending] #(or % (pending)))
+      (get-in [identity-key :data :pending])))
 
 (defn data-records
   [identity-key]
   (apply set/union #{} (vals (get-in @subscriptions-state [identity-key :data :records]))))
-
-(defn flag-data-lagged! [identity-key]
-  (some-> (get-in @subscriptions-state [identity-key :data :lagged]) (reset! true)))
 
 (defn collect-data-interest
   "Compute the plug interest descriptor from the identity's current :data state."
@@ -173,34 +266,11 @@
   (let [interest (collect-data-interest identity-key)
         sub-key  (data-sub-key identity-key)]
     (if (seq interest)
-      (let [ch (ensure-batch-chan identity-key)]
-        (delta/subscribe!
+      (let [p (ensure-data-pending identity-key)]
+        (delta/subscribe-inline!
          sub-key interest
-         (fn [envelope]
-           (when-not (async/offer! ch envelope)
-             (flag-data-lagged! identity-key)))
-         (fn [_env] (flag-data-lagged! identity-key))))
+         (fn [envelope] (pending-put! p (envelope-key envelope) envelope fold-change))))
       (delta/unsubscribe! sub-key))))
-
-(defn data-resync-envelopes
-  "Replay missed record events from the store when the identity's data stream was flagged lagged."
-  [identity-key]
-  (let [{:keys [lagged last-seq resyncs]} (get-in @subscriptions-state [identity-key :data])]
-    (when (and lagged (compare-and-set! lagged true false))
-      (if (< @resyncs max-data-resyncs)
-        (let [interest (collect-data-interest identity-key)
-              envs     (filterv #(delta/matches? interest %)
-                                (replay/replay-envelopes @last-seq 10000))]
-          (swap! resyncs inc)
-          (log/info {:id ::data-resync
-                     :data {:action :recovering :subject :delta
-                            :from @last-seq :count (count envs)}}
-                    "Healed dropped /data/events records via store replay")
-          envs)
-        (do (log/warn {:id ::data-resync-budget-exhausted
-                       :data {:action :recovering :subject :delta}}
-                      "Data resync budget exhausted; client should reconnect")
-            nil)))))
 
 (defn normalize-data-item
   "Validate a data subscription item; legacy entity-firehose fields are hard-rejected."
@@ -235,37 +305,63 @@
                        (throw (ex-info message {:code code})))
                      sid)})))
 
-(defn coalesce-loop!
-  "Per-identity go-loop draining batch-chan, batching for 100ms, translating +
-   coalescing by coalesce-key-fn (merge-fn folds each group, default last), then fanning out."
-  ([identity-key loop-kind batch-chan translate-fn coalesce-key-fn]
-   (coalesce-loop! identity-key loop-kind batch-chan translate-fn coalesce-key-fn last))
-  ([identity-key loop-kind batch-chan translate-fn coalesce-key-fn merge-fn]
-   (when-let [token (claim-loop! identity-key loop-kind)]
-     (async/go-loop []
-       (if-let [first-env (async/<! batch-chan)]
-         (let [window (async/timeout 100)
-               batch (loop [batch [first-env]]
-                       (let [[val port] (async/alts! [batch-chan window])]
-                         (if (and val (= port batch-chan))
-                           (recur (conj batch val))
-                           batch)))
-               translated (into [] (keep translate-fn) batch)
-               coalesced  (->> translated
-                               (group-by coalesce-key-fn)
-                               (vals)
-                               (mapv merge-fn))]
-           (when (seq coalesced)
-             (fan-out! identity-key coalesced))
-           (recur))
-         (end-loop! identity-key loop-kind token))))))
+(defonce ^ScheduledThreadPoolExecutor timer
+  (doto (ScheduledThreadPoolExecutor.
+         1 (reify ThreadFactory
+             (newThread [_ r] (doto (Thread. ^Runnable r "synthigy-subscription-timer") (.setDaemon true)))))
+    (.setRemoveOnCancelPolicy true)))
 
-(defn ensure-track-batch-chan!
-  "Per-identity sliding channel for track-key (:entity or :relation)."
+(defn own-timeout
+  "A channel that closes after `ms`, never shared with another caller."
+  [ms]
+  (let [c (async/chan)]
+    (.schedule timer ^Runnable #(async/close! c) (long ms) TimeUnit/MILLISECONDS)
+    c))
+
+(defn flush-loop!
+  "Per-session go-loop: wait for pending changes, let 100 ms gather, drain, handle; errors are logged and a dead loop gives its slot back."
+  [identity-key loop-kind p handle]
+  (when-let [token (claim-loop! identity-key loop-kind)]
+    (async/go
+      (try
+        (loop []
+          (when (async/<! (:wake p))
+            (async/<! (own-timeout 100))
+            (let [batch (pending-drain! p)]
+              (when (seq batch)
+                (try (handle batch)
+                     (catch Throwable e
+                       (log/error! {:id ::flush-failed
+                                    :data {:action :writing :subject :subscription :kind loop-kind}
+                                    :msg "Subscription flush failed"}
+                                   e)))))
+            (recur)))
+        (catch Throwable e
+          (log/error! {:id ::flush-loop-died
+                       :data {:action :writing :subject :subscription :kind loop-kind}
+                       :msg "Subscription flush loop died"}
+                      e))
+        (finally
+          (end-loop! identity-key loop-kind token))))))
+
+(defn coalesce-loop!
+  "Translate each drained batch, fold it per coalesce-key-fn (merge-fn folds a group, default last), fan out."
+  ([identity-key loop-kind p translate-fn coalesce-key-fn]
+   (coalesce-loop! identity-key loop-kind p translate-fn coalesce-key-fn last))
+  ([identity-key loop-kind p translate-fn coalesce-key-fn merge-fn]
+   (flush-loop! identity-key loop-kind p
+                (fn [batch]
+                  (let [coalesced (->> (into [] (keep translate-fn) batch)
+                                       (group-by coalesce-key-fn)
+                                       (vals)
+                                       (mapv merge-fn))]
+                    (when (seq coalesced)
+                      (fan-out! identity-key coalesced)))))))
+
+(defn ensure-track-pending!
   [identity-key track-key]
-  (-> (swap! subscriptions-state update-in [identity-key track-key :batch-chan]
-             #(or % (async/chan (async/sliding-buffer 100))))
-      (get-in [identity-key track-key :batch-chan])))
+  (-> (swap! subscriptions-state update-in [identity-key track-key :pending] #(or % (pending)))
+      (get-in [identity-key track-key :pending])))
 
 (defn entity-sub-key   [identity-key] [::entity   identity-key])
 (defn relation-sub-key [identity-key] [::relation identity-key])
@@ -277,10 +373,11 @@
         ops     (get-in @subscriptions-state [identity-key :entity :ops])
         sub-key (entity-sub-key identity-key)]
     (if (seq xids)
-      (let [ch (ensure-track-batch-chan! identity-key :entity)]
-        (delta/subscribe!
+      (let [p (ensure-track-pending! identity-key :entity)]
+        (delta/subscribe-inline!
          sub-key (cond-> {:entity-xids xids} (seq ops) (assoc :ops ops))
-         (fn [envelope] (async/offer! ch envelope))))
+         (fn [envelope]
+           (pending-put! p [(-> envelope :delta :data :entity-xid) (change-op envelope)] envelope (fn [_ e] [e])))))
       (delta/unsubscribe! sub-key))))
 
 (defn recompute-relation-subscription!
@@ -290,10 +387,10 @@
         ops     (get-in @subscriptions-state [identity-key :relation :ops])
         sub-key (relation-sub-key identity-key)]
     (if (seq xids)
-      (let [ch (ensure-track-batch-chan! identity-key :relation)]
-        (delta/subscribe!
+      (let [p (ensure-track-pending! identity-key :relation)]
+        (delta/subscribe-inline!
          sub-key (cond-> {:relation-xids xids} (seq ops) (assoc :ops ops))
-         (fn [envelope] (async/offer! ch envelope))))
+         (fn [envelope] (pending-put! p (:element envelope) envelope (fn [_ e] [e])))))
       (delta/unsubscribe! sub-key))))
 
 (defn translate-entity-delta
@@ -324,22 +421,22 @@
 
 (defn ensure-entity-delta-loop!
   [identity-key]
-  (let [batch-chan (get-in @subscriptions-state [identity-key :entity :batch-chan])
+  (let [p          (get-in @subscriptions-state [identity-key :entity :pending])
         translate  (fn [env]
                      (translate-entity-delta
                       env
                       (get-in @subscriptions-state [identity-key :entity :name-by-xid])))]
-    (coalesce-loop! identity-key :entity batch-chan
+    (coalesce-loop! identity-key :entity p
                     translate (comp :entity :data) merge-entity-pokes)))
 
 (defn ensure-relation-delta-loop!
   [identity-key]
-  (let [batch-chan (get-in @subscriptions-state [identity-key :relation :batch-chan])
+  (let [p          (get-in @subscriptions-state [identity-key :relation :pending])
         translate  (fn [env]
                      (translate-relation-delta
                       env
                       (get-in @subscriptions-state [identity-key :relation :name-by-xid])))]
-    (coalesce-loop! identity-key :relation batch-chan
+    (coalesce-loop! identity-key :relation p
                     translate (comp :relation :data))))
 
 (defn apply-data-track
@@ -399,11 +496,14 @@
   [identity-key records-by-sid iam]
   (when (some some? (keys records-by-sid))
     (when-let [e (auth/client-refusal iam)] (throw e)))
-  (let [stored (get-in @subscriptions-state [identity-key :data :records])]
+  (let [stored (when (= 3 (count identity-key)) (get-in @subscriptions-state [identity-key :data :records]))]
     (reduce-kv
      (fn [acc sid wanted]
        (if (nil? sid)
-         (assoc-in acc [:records nil] wanted)
+         (let [held  (set/intersection (get stored nil #{}) wanted)
+               fresh (set/difference wanted held)]
+           (assoc-in acc [:records nil]
+                     (set/union held (set/difference fresh (sql-query/unreadable-rows fresh)))))
          (let [held  (set/intersection (get stored sid #{}) wanted)
                fresh (set/difference wanted held)
                admit (fn [acc records] (cond-> acc (seq records) (assoc-in [:records sid] records)))]
@@ -442,22 +542,26 @@
       (let [data-items     (filter #(= "data"     (item-type %)) items)
             entity-items   (filter #(= "entity"   (item-type %)) items)
             relation-items (filter #(= "relation" (item-type %)) items)
-            model-types    (into #{}
+            asked-models   (into #{}
                                  (keep (fn [item]
                                          (let [t (item-type item)]
                                            (when (#{"deployed-model" "runtime-model"} t) t))))
                                  items)
-            _              (when (seq model-types)
-                             (engine/assert-scope! "dataset:subscription"))
+            raw-refused?   (and (asked-models "deployed-model")
+                                (not (access/scope-allowed? "dataset:subscription")))
+            model-types    (cond-> asked-models raw-refused? (disj "deployed-model"))
             validated-data     (mapv normalize-data-item     data-items)
             validated-entity   (mapv trans/normalize-entity-item   entity-items)
             validated-relation (mapv trans/normalize-relation-item relation-items)
             first-wins (fn [a _b] a)
-            {:keys [records verdict]}
-            (admit-acting identity-key
-                          (reduce (fn [m {:keys [sid records]}] (update m sid (fnil set/union #{}) records))
-                                  {} validated-data)
-                          iam)
+            wanted         (reduce (fn [m {:keys [sid records]}] (update m sid (fnil set/union #{}) records))
+                                   {} validated-data)
+            _              (doseq [[sid rs] wanted :when (> (count rs) max-records)]
+                             (throw (ex-info (str "A data subscription may watch at most " max-records
+                                                  " records per session; asked " (count rs))
+                                             {:code "TOO_MANY_RECORDS" :limit max-records
+                                              :count (count rs) :acting_sid sid})))
+            {:keys [records verdict]} (admit-acting identity-key wanted iam)
             records-by-sid records
             admitted       (filter #(contains? records-by-sid (:sid %)) validated-data)
             data-live?     (boolean (some seq (vals records-by-sid)))
@@ -511,12 +615,17 @@
               (when (seq validated-entity)   (ensure-entity-delta-loop!   identity-key))
               (when (seq validated-relation) (ensure-relation-delta-loop! identity-key))))
         (cond-> {:ok true}
-          (seq verdict) (assoc :sessions verdict)))))))
+          (seq verdict) (assoc :sessions verdict)
+          raw-refused?  (assoc :refused {"deployed-model" {:code "FORBIDDEN"
+                                                           :message "Missing required scope: dataset:subscription"}})))))))
+
+(declare touch-stream!)
 
 (defn set-stream-subscriptions!
   "set-subscriptions!, then drop the session again if its stream closed while the set was applied."
   [session body principal iam]
   (let [result (set-subscriptions! session body principal iam)]
+    (touch-stream! session)
     (when (and (= 3 (count session)) (not (contains? @event-streams session)))
       (cleanup-identity! session))
     result))
@@ -592,11 +701,25 @@
   "Hard lifetime for one SSE stream."
   900000)
 
+(defn evict-oldest-stream!
+  "Close identity-key's oldest stream when it already holds max-streams."
+  [identity-key]
+  (let [streams (get @event-streams identity-key)]
+    (when (>= (count streams) max-streams)
+      (let [age #(or (some-> ^ScheduledFuture (get @expiries %) (.getDelay TimeUnit/MILLISECONDS)) 0)
+            oldest (apply min-key age streams)]
+        (log/debug {:id ::sse-evicted
+                    :user-xid (first identity-key)
+                    :data {:action :evicted :subject :sse-connection :client (second identity-key)}}
+                   "SSE stream limit reached; closing the oldest stream")
+        (destroy-event-stream identity-key oldest)))))
+
 (defn create-event-stream
   "Create a new SSE output channel for an identity; with a stream id it also gets a session of its own."
   ([identity-key] (create-event-stream identity-key nil))
-  ([identity-key stream-id]
-  (let [ch (async/chan (async/sliding-buffer 50))
+  ([identity-key stream-id] (create-event-stream identity-key stream-id nil))
+  ([identity-key stream-id login-sid]
+  (let [ch (async/chan (async/dropping-buffer 1))
         [user-xid client-id] identity-key
         stream-count (inc (count (get @event-streams identity-key)))
         own (when stream-id (stream-session identity-key stream-id))]
@@ -605,17 +728,22 @@
         (destroy-event-stream identity-key old))
       (swap! stream-sessions assoc ch own)
       (swap! event-streams assoc own #{ch}))
+    (evict-oldest-stream! identity-key)
+    (swap! outboxes assoc ch (pending ch))
+    (when login-sid (swap! stream-logins assoc ch [login-sid identity-key]))
     (swap! event-streams update identity-key (fnil conj #{}) ch)
     (when (pos? stream-max-lifetime-ms)
-      (async/go
-        (async/<! (async/timeout stream-max-lifetime-ms))
-        (when (contains? (get @event-streams identity-key) ch)
-          (log/debug {:id ::sse-expired
-                      :user-xid user-xid
-                      :data {:action :expired :subject :sse-connection
-                             :client client-id}}
-                     "SSE stream hit max lifetime; closing so the client reconnects")
-          (destroy-event-stream identity-key ch))))
+      (swap! expiries assoc ch
+             (.schedule timer
+                        ^Runnable (fn []
+                                    (when (contains? (get @event-streams identity-key) ch)
+                                      (log/debug {:id ::sse-expired
+                                                  :user-xid user-xid
+                                                  :data {:action :expired :subject :sse-connection
+                                                         :client client-id}}
+                                                 "SSE stream hit max lifetime; closing so the client reconnects")
+                                      (destroy-event-stream identity-key ch)))
+                        (long stream-max-lifetime-ms) TimeUnit/MILLISECONDS)))
     (traffic/count! :sse)
     (log/debug {:id ::sse-opened
                :user-xid user-xid
@@ -637,7 +765,12 @@
 
 (defn destroy-identity-stream
   [identity-key stream-chan own]
-  (async/close! stream-chan)
+  (when-not own (async/close! stream-chan))
+  (swap! outboxes dissoc stream-chan)
+  (swap! stream-logins dissoc stream-chan)
+  (swap! pings dissoc stream-chan)
+  (let [[old _] (swap-vals! expiries dissoc stream-chan)]
+    (some-> ^ScheduledFuture (get old stream-chan) (.cancel false)))
   (when own (cleanup-identity! own))
   (swap! event-streams update identity-key disj stream-chan)
   (let [[user-xid client-id] identity-key
@@ -655,24 +788,79 @@
       (swap! event-streams dissoc identity-key)
       (cleanup-identity! identity-key))))
 
-(defn fan-out!
-  "Send events to all active SSE streams for an identity via offer! (never
-   blocks); detects and removes closed channels."
-  [identity-key events]
-  (when-let [streams (seq (get @event-streams identity-key))]
-    (let [[user-xid client-id] identity-key]
-      (log/debug {:id ::sse-pushed
-                  :user-xid user-xid
-                  :data {:action :pushed
-                         :subject :sse-payload
-                         :client client-id
-                         :stream-count (count streams)
-                         :event-count (count events)}}
-                 "SSE payload pushed"))
-    (doseq [stream streams]
-      (when (some #(nil? (async/offer! stream %)) events)
-        (destroy-event-stream identity-key stream)))))
+(defn ping-stream!
+  "Record a liveness ping for a stream session; the first ping moves the stream from the lifetime close to the silence sweep."
+  [session]
+  (when-let [ch (first (get @event-streams session))]
+    (let [[old _] (swap-vals! pings assoc ch [[(first session) (second session)] (System/currentTimeMillis)])]
+      (when-not (contains? old ch)
+        (let [[old-expiries _] (swap-vals! expiries dissoc ch)]
+          (some-> ^ScheduledFuture (get old-expiries ch) (.cancel false)))))
+    true))
 
+(defn touch-stream!
+  "Count a request of a stream's session as a ping, if that stream has pinged before."
+  [session]
+  (when-let [ch (first (get @event-streams session))]
+    (swap! pings (fn [m] (if-let [[identity-key _] (get m ch)]
+                           (assoc m ch [identity-key (System/currentTimeMillis)])
+                           m)))))
+
+(defn sweep-silent-streams!
+  "Close every stream that pinged before and has been silent longer than ping-timeout-ms."
+  []
+  (let [cutoff (- (System/currentTimeMillis) ping-timeout-ms)]
+    (doseq [[ch [identity-key last-ping]] @pings
+            :when (< last-ping cutoff)]
+      (log/debug {:id ::sse-silent
+                  :user-xid (first identity-key)
+                  :data {:action :expired :subject :sse-connection :client (second identity-key)}}
+                 "SSE stream stopped pinging; closing it")
+      (destroy-event-stream identity-key ch))))
+
+(defonce ^:private sweeper
+  (.scheduleWithFixedDelay timer
+                           ^Runnable (fn []
+                                       (try (sweep-silent-streams!)
+                                            (catch Throwable e
+                                              (log/error! {:id ::sweep-failed
+                                                           :msg "Silent stream sweep failed"
+                                                           :data {:action :expired :subject :sse-connection}}
+                                                          e))))
+                           30000 30000 TimeUnit/MILLISECONDS))
+
+(defn fan-out!
+  "Merge events into the outbox of every SSE stream of a session and wake its writer; a stream past max-outbox is closed."
+  [identity-key events]
+  (doseq [stream (get @event-streams identity-key)
+          :let [ob (get @outboxes stream)]
+          :when ob]
+    (doseq [ev events
+            :let [k (event-key ev)]]
+      (pending-put! ob k ev (fold-event k)))
+    (when (> (pending-size ob) max-outbox)
+      (log/warn {:id ::sse-outbox-full
+                 :data {:action :closed :subject :sse-connection :entries (pending-size ob)}}
+                "SSE reader too far behind; closing the stream so the client reconnects")
+      (destroy-event-stream identity-key stream))))
+
+(defn take-events
+  "Every event pending for an SSE stream, merged per record since the last take; nil when there is none."
+  [stream-chan]
+  (some-> (get @outboxes stream-chan) pending-drain! not-empty))
+
+(defn take-sse
+  "take-events, formatted as one SSE payload."
+  [stream-chan]
+  (when-let [evs (take-events stream-chan)]
+    (let [sb (StringBuilder.)]
+      (doseq [{:keys [event data]} evs]
+        (.append sb "event: ") (.append sb ^String event)
+        (.append sb "\ndata: ") (.append sb ^String (json/write-str data))
+        (.append sb "\n\n"))
+      (.toString sb))))
+
+;; deprecated, not called: kept on Robert's request, see docs/core/synthigy/server/subscription.md
 (def readable-ttl-ms 10000)
 
 (defn record-visible
@@ -712,54 +900,41 @@
   [event]
   (update event :data dissoc :before :after))
 
+(defn with-seq*
+  [envelope events]
+  (let [seq-no (:seq envelope)]
+    (cond->> events
+      seq-no             (map #(assoc-in % [:data :seq] seq-no))
+      (:merged envelope) (map #(assoc-in % [:data :merged] true)))))
+
 (defn envelope-events
-  "SSE events for one envelope: own records pass the subscriber's read guards with values, acting-only records go signal-only."
-  [envelope attr-key-idx {:keys [own acting]} roles readable]
+  "SSE events for one envelope: own records keep their values, acting-only records go signal-only."
+  [envelope attr-key-idx {:keys [own acting]} roles]
   (let [records   (set/union own acting)
-        translate #(trans/translate-delta % attr-key-idx records roles)]
+        translate #(trans/translate-delta % attr-key-idx records roles)
+        with-seq  (partial with-seq* envelope)]
     (if (= "entity" (some-> envelope :delta :type namespace))
       (let [rx (get-in envelope [:delta :data :record-xid])]
-        (if-let [visible (and (contains? own rx) (record-visible envelope readable))]
-          (translate visible)
+        (if (contains? own rx)
+          (with-seq (translate envelope))
           (when (contains? acting rx)
-            (map signal-only (translate envelope)))))
-      (translate envelope))))
+            (map signal-only (with-seq (translate envelope))))))
+      (with-seq (translate envelope)))))
 
 (defn ensure-delta-loop!
-  "Per-identity go-loop translating batched delta envelopes into SSE events under the principal's roles."
+  "Per-session flush loop translating drained record changes into SSE events under the principal's roles."
   [identity-key principal]
-  (when-let [token (claim-loop! identity-key :data)]
-    (let [batch-chan (get-in @subscriptions-state [identity-key :data :batch-chan])
-          roles      (access/project-role-xids principal)
-          readable   (atom {})]
-      (async/go-loop []
-        (if-let [first-env (async/<! batch-chan)]
-          (let [window (async/timeout 100)
-                batch (loop [batch [first-env]]
-                        (let [[val port] (async/alts! [batch-chan window])]
-                          (if (and val (= port batch-chan))
-                            (recur (conj batch val))
-                            batch)))
-                replay       (data-resync-envelopes identity-key)
-                all          (if (seq replay)
-                               (->> (concat replay batch)
-                                    (reduce (fn [m e] (assoc m (:seq e) e)) (sorted-map))
-                                    vals vec)
-                               batch)
-                attr-key-idx (sql-query/attribute-key-index)
-                groups       (record-groups identity-key)
-                events       (access/with-principal principal
-                               (into [] (mapcat #(envelope-events % attr-key-idx groups roles readable)) all))
-                last-atom    (get-in @subscriptions-state [identity-key :data :last-seq])
-                mx           (reduce max 0 (keep :seq all))]
-            (when (and last-atom (pos? mx))
-              (swap! last-atom max mx))
-            (when (> (count @readable) 1024)
-              (prune-readable! readable))
-            (when (seq events)
-              (fan-out! identity-key events))
-            (recur))
-          (end-loop! identity-key :data token))))))
+  (let [p        (get-in @subscriptions-state [identity-key :data :pending])
+        roles    (access/project-role-xids principal)]
+    (when p
+      (flush-loop! identity-key :data p
+                   (fn [batch]
+                     (let [attr-key-idx (sql-query/attribute-key-index)
+                           groups       (record-groups identity-key)
+                           events       (access/with-principal principal
+                                          (into [] (mapcat #(envelope-events % attr-key-idx groups roles)) batch))]
+                       (when (seq events)
+                         (fan-out! identity-key events))))))))
 
 (defn ensure-model-loop!
   "Model event go-loop for an identity; closes over the principal for per-user
@@ -810,8 +985,7 @@
   (delta/unsubscribe! (entity-sub-key   identity-key))
   (delta/unsubscribe! (relation-sub-key identity-key))
   (doseq [track-key [:data :entity :relation]]
-    (when-let [batch-chan (get-in @subscriptions-state [identity-key track-key :batch-chan])]
-      (async/close! batch-chan)))
+    (some-> (get-in @subscriptions-state [identity-key track-key :pending :wake]) async/close!))
   (when-let [model-chan (get-in @subscriptions-state [identity-key :model :chan])]
     (async/unsub dataset/publisher :model/deployed model-chan)
     (async/close! model-chan))
@@ -869,6 +1043,27 @@
                                       :else 400)
                                     (error-body e))))))))))
 
+(defn ping-handler
+  "Ring handler for POST /data/subscription/ping?stream=<id> — a client's liveness ping for its stream."
+  [request]
+  (let [iam-active? (lifecycle/started? :synthigy/iam)
+        iam         (when iam-active? (auth/authenticate-request request))
+        stream-id   (request-stream request)]
+    (cond
+      (and iam-active? (not iam))
+      (-> (data/json-response 401 {:error {:message "Unauthorized" :code "UNAUTHORIZED"}})
+          (assoc-in [:headers "WWW-Authenticate"] (auth/challenge request)))
+
+      (nil? stream-id)
+      (data/json-response 400 {:error {:message "A ping names its stream: ?stream=<id>" :code "STREAM_REQUIRED"}})
+
+      (ping-stream! (stream-session (request-identity request iam) stream-id))
+      (data/json-response 200 {:ok true})
+
+      :else
+      (data/json-response 404 {:error {:message "No open event stream with that id; open /data/events?stream=<id> first"
+                                       :code "STREAM_NOT_FOUND" :stream stream-id}}))))
+
 (defn status-handler
   "Ring handler for GET /data/subscription/status"
   [request]
@@ -882,10 +1077,6 @@
                                                                   (request-stream request))))
         (catch clojure.lang.ExceptionInfo e
           (data/json-response 400 (error-body e)))))))
-
-(defn format-sse [{:keys [event data]}]
-  (str "event: " event "\n"
-       "data: " (json/write-str data) "\n\n"))
 
 (def keepalive-msg ": keepalive\n\n")
 
@@ -923,4 +1114,7 @@
       (doseq [k (keys new)
               :when (not= (get-in old [k :data :records]) (get-in new [k :data :records]))]
         (recompute-data-subscription! k)
-        (fan-out! k [{:event "data" :data {:type "session/ended" :sid sid}}])))))
+        (fan-out! k [{:event "data" :data {:type "session/ended" :sid sid}}]))
+      (doseq [[ch [login identity-key]] @stream-logins
+              :when (= sid login)]
+        (destroy-event-stream identity-key ch)))))

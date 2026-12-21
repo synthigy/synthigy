@@ -242,16 +242,32 @@
        (filter (fn [[_col attr-xid]] (string? attr-xid)))
        (into (sorted-map))))
 
+(defn reference-tables
+  "{column table} of an entity's user/group/role columns, resolved against schema-entities by xid."
+  [entity schema-entities]
+  (into {}
+        (keep (fn [[col attr-xid]]
+                (when-let [table (some->> (get-in entity [:fields attr-xid :reference/entity]) str
+                                          (get schema-entities) :table)]
+                  [col table])))
+        (entity-user-fields entity)))
+
+(defn column-value
+  "SQL for a column in an emitted payload: a reference column ships the referenced row's xid, never its _eid."
+  [entity ref col]
+  (if-let [table (get (:reference-tables entity) col)]
+    (format "(SELECT xid FROM \"%s\" WHERE _eid = %s.\"%s\")" table ref (name col))
+    (format "%s.\"%s\"" ref (name col))))
+
 (defn attribute-json-pairs
-  [field-map ref]
+  [entity field-map ref]
   (->> field-map
-       (map (fn [[col attr-xid]]
-              (format "'%s', %s.\"%s\"" attr-xid ref (name col))))
+       (map (fn [[col attr-xid]] (format "'%s', %s" attr-xid (column-value entity ref col))))
        (str/join ", ")))
 
 (defn entity-insert-trigger-ddl
   [entity-xid {table :table :as entity} audit?]
-  (let [pairs (attribute-json-pairs (entity-user-fields entity) "NEW")
+  (let [pairs (attribute-json-pairs entity (entity-user-fields entity) "NEW")
         al    (if audit? "json('true')" "json('false')")]
     (format "CREATE TRIGGER \"%s\"
              AFTER INSERT ON \"%s\"
@@ -290,7 +306,7 @@
   [entity-xid {table :table :as entity} audit?]
   (let [fields  (entity-user-fields entity)
         stamped (trigger-stamped-fields entity)
-        before  (attribute-json-pairs fields "OLD")
+        before  (attribute-json-pairs entity fields "OLD")
         after   (->> fields
                      (map (fn [[col attr-xid]]
                             (if (= {:type "timestamp" :stamp :modify} (select-keys (stamped col) [:type :stamp]))
@@ -298,7 +314,7 @@
                                 (format "'%s', CASE WHEN (SELECT v FROM _ctx WHERE k='lock_op') IS 'on' THEN NEW.\"%s\" ELSE %s END"
                                         attr-xid (name col) sqlite-db/now-sql)
                                 (format "'%s', %s" attr-xid sqlite-db/now-sql))
-                              (format "'%s', NEW.\"%s\"" attr-xid (name col)))))
+                              (format "'%s', %s" attr-xid (column-value entity "NEW" col)))))
                      (str/join ", "))
         when-clause (attribute-when-distinct (or (not-empty (apply dissoc fields (keys stamped))) fields))
         al     (cond
@@ -338,7 +354,7 @@
 
 (defn entity-delete-trigger-ddl
   [entity-xid {table :table :as entity} audit?]
-  (let [pairs (attribute-json-pairs (entity-user-fields entity) "OLD")
+  (let [pairs (attribute-json-pairs entity (entity-user-fields entity) "OLD")
         al    (if audit? "json('true')" "json('false')")]
     (format "CREATE TRIGGER \"%s\"
              AFTER DELETE ON \"%s\"
@@ -673,12 +689,14 @@
 
                 :else
                 nil)
+        by-xid    (into {} (map (fn [[id e]] [(str id) e])) pairs)
         installed (into {} (filter (comp entity-trigger? key)) (installed-triggers tx))
         desired   (into {}
                         (keep (fn [[entity-id entity]]
                                 (when (:table entity)
                                   (try
-                                    (entity-trigger-specs (str entity-id) entity
+                                    (entity-trigger-specs (str entity-id)
+                                                          (assoc entity :reference-tables (reference-tables entity by-xid))
                                                           (policy/audited-entity? (str entity-id)))
                                     (catch Throwable e
                                       (log/error! {:id ::entity-trigger-install-failed

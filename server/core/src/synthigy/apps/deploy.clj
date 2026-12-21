@@ -224,16 +224,31 @@
               (when (.getRawQuery u) (str "?" (.getRawQuery u))))]))
     (catch Exception _ nil)))
 
+(defn own-origin?
+  "Whether an origin is one the engine serves for a name under one of its domains."
+  [domains origin]
+  (when-let [h (some-> origin java.net.URI. .getHost str/lower-case)]
+    (and (some #(str/ends-with? h (str "." %)) domains)
+         (= origin (app-url h)))))
+
 (defn followed-redirections
-  "An App's redirect entries once its hostnames move from `before` to `after`: every path it used on its own hosts and every callback path, on each host in `after`; entries on other origins stay."
-  ([entries before after] (followed-redirections entries before after nil))
-  ([entries before after callbacks]
+  "An App's redirect entries once its hostnames move from `before` to `after`: every path it used on its own hosts and every callback path, on each host in `after`; an entry on another name the engine serves under `domains` is dropped, other origins stay."
+  ([entries before after] (followed-redirections entries before after nil nil))
+  ([entries before after callbacks] (followed-redirections entries before after callbacks nil))
+  ([entries before after callbacks domains]
    (let [ours (set (map app-url (concat before after)))
          split (map (juxt identity split-uri) entries)
-         mine? (fn [[_ [origin]]] (contains? ours origin))
+         mine? (fn [[_ [origin]]] (or (contains? ours origin) (and origin (own-origin? domains origin))))
          paths (distinct (concat ["/"] callbacks (keep (fn [[_ [_ path] :as e]] (when (mine? e) path)) split)))]
      (vec (distinct (concat (keep (fn [[entry :as e]] (when-not (mine? e) entry)) split)
                             (for [h after p paths] (str (app-url h) p))))))))
+
+(defn left-hosts
+  "Hosts of the entries that are gone after a follow and are not one of the App's hosts now."
+  [before-entries after-entries after]
+  (let [host #(some-> % split-uri first java.net.URI. .getHost str/lower-case)
+        now (set (map str/lower-case after))]
+    (->> (remove (set after-entries) before-entries) (keep host) (remove now) distinct sort vec)))
 
 (defn callback-path? [p]
   (and (string? p) (str/starts-with? p "/") (not (str/starts-with? p "//")) (not (re-find #"\s|#" p))))
@@ -246,6 +261,8 @@
 
 (def sign-in-grants ["authorization_code" "refresh_token"])
 
+(def followed-hosts-key "followedHosts")
+
 (defn follow-hosts!
   "Move an App's redirect entries from the hostnames it had to the ones it has; an image that signs people in adds its callbacks and the grants they need."
   [client-xid before after manifest]
@@ -255,10 +272,24 @@
         (let [{:keys [callbacks] :as signs-in} (sign-in manifest)]
           (when signs-in
             (iam/update-client-settings! id update "allowed-grants" #(vec (distinct (concat % sign-in-grants)))))
-          (when (iam/update-client-settings! id update "redirections" #(followed-redirections (or % []) before after callbacks))
-            (log/info {:id ::redirections-followed :data {:action :modified :subject :app :client client-xid :hosts (vec after)
-                                                          :callbacks callbacks}}
-                      "App redirect entries follow its hostnames")))))))
+          (let [domains (distinct (keep #(try (%) (catch Throwable _ nil)) [apps-domain box-host]))
+                result (atom nil)]
+            (iam/update-client-settings! id
+                                         (fn [settings]
+                                           (let [entries (get settings "redirections" [])
+                                                 known (distinct (concat before (get settings followed-hosts-key)))
+                                                 out (followed-redirections entries known after callbacks domains)]
+                                             (reset! result {:changed (not= entries out) :gone (left-hosts entries out after)})
+                                             (assoc settings "redirections" out followed-hosts-key (vec (sort (distinct after)))))))
+            (when (:changed @result)
+              (log/info {:id ::redirections-followed :data {:action :modified :subject :app :client client-xid :hosts (vec after)
+                                                            :callbacks callbacks}}
+                        "App redirect entries follow its hostnames"))
+            (when-let [old (seq (:gone @result))]
+              (log/warn {:id ::callbacks-left-on-old-names :data {:action :modified :subject :app :client client-xid
+                                                                 :old (vec old) :hosts (vec after)}}
+                        (str "The App left " (str/join ", " old) "; sign-in callback URLs registered outside Synthigy "
+                             "(identity providers, other sites, mobile apps) may still use them")))))))))
 
 (defn hosts-error
   "Last Error for an app's certificates: each failed one, or nil."

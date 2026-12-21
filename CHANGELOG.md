@@ -3,6 +3,29 @@
 All notable changes to the Synthigy engine. Releases before 0.3.0 are
 described in their [GitHub release notes](https://github.com/synthigy/synthigy/releases).
 
+## [0.7.3] - 2026-12-21
+
+### Added
+- **Stream heartbeat.** `POST /data/subscription/ping?stream=<id>` answers `200 {"ok": true}`, `404 STREAM_NOT_FOUND` or `401`.
+  A stream that pings is no longer closed after 15 minutes; one silent for 5 minutes is closed by a sweeper. A stream that
+  never pings keeps the 15-minute close, so older SDKs work unchanged.
+- **Upload limit.** `SYNTHIGY_FILES_MAX_BYTES` (2 GB unless set) caps one file upload; a larger one gets
+  `413 FILE_TOO_LARGE`, at once when its `Content-Length` says so, otherwise as soon as it passes the limit.
+  Before, the Enso and Jetty servers stored an upload of any size.
+
+### Changed
+- **An App's redirect entries no longer outlive its old names.** An entry on another name the engine serves
+  (under the Apps domain or the engine's host, same scheme and port) that is not one of the App's hostnames is
+  dropped, and its paths move to the App's current hostnames. The engine also records the hostnames it applied
+  (`followedHosts` in the OAuth client's settings), so entries on a name the App left, the App's own domain or
+  a customer's, follow it even when the change happened while the App was stopped or before a redeploy, and
+  after a change of the Apps domain. Entries an admin added on other names stay. When an App leaves names,
+  a warning names them: callback URLs registered outside Synthigy may still point there.
+
+### Fixed
+- **A JSON body over 32 MB is refused unread** with `413 BODY_TOO_LARGE`, at once when its `Content-Length`
+  says so. The body was read whole into memory first. `/files` uploads keep their own limit.
+
 ## [0.7.2] - 2026-12-19
 
 ### Changed

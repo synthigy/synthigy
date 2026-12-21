@@ -34,26 +34,45 @@
    [synthigy.transit :as transit]
    [synthigy.wire :as wire]))
 
+(def max-json-body (* 32 1024 1024))
+
+(defn files-uri?
+  "Files reads its own bodies: an upload of any type streams to SYNTHIGY_FILES_MAX_BYTES."
+  [uri]
+  (or (= "/files" uri) (str/starts-with? (str uri) "/files/")))
+
 (defn preserve-body
-  "Stamp :raw-body on a JSON POST and hand back a fresh :body stream of the same bytes."
+  "Stamp :raw-body on a JSON POST and hand back a fresh :body stream of the same bytes; ::too-large past max-json-body."
   [request]
   (if (and (= :post (:request-method request))
            (:body request)
+           (not (files-uri? (:uri request)))
            (some-> (get-in request [:headers "content-type"])
                    (str/starts-with? "application/json")))
     (let [body (:body request)
-          bytes (if (string? body)
-                  (.getBytes ^String body "UTF-8")
-                  (.readAllBytes ^java.io.InputStream body))]
-      (assoc request
-             :raw-body (if (string? body) body (String. ^bytes bytes "UTF-8"))
-             :body (java.io.ByteArrayInputStream. bytes)))
+          declared (some-> (get-in request [:headers "content-length"]) parse-long)
+          bytes (cond
+                  (string? body) (.getBytes ^String body "UTF-8")
+                  (and declared (> declared max-json-body)) nil
+                  :else (.readNBytes ^java.io.InputStream body (inc max-json-body)))]
+      (if (or (nil? bytes) (> (alength ^bytes bytes) max-json-body))
+        ::too-large
+        (assoc request
+               :raw-body (if (string? body) body (String. ^bytes bytes "UTF-8"))
+               :body (java.io.ByteArrayInputStream. bytes))))
     request))
 
 (defn wrap-preserve-body
   "Ring middleware over `preserve-body`."
   [handler]
-  (fn [request] (handler (preserve-body request))))
+  (fn [request]
+    (let [r (preserve-body request)]
+      (if (= ::too-large r)
+        {:status 413
+         :headers {"Content-Type" "application/json"}
+         :body (json/write-str {:error {:code "BODY_TOO_LARGE"
+                                        :message (str "A JSON body holds at most " max-json-body " bytes")}})}
+        (handler r)))))
 
 (defn content-type
   "Content type from request, ignoring charset params."

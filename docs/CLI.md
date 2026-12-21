@@ -64,6 +64,21 @@ Flags:
       --show                   print the merged keys to stderr before running (secrets masked)
 ```
 
+### `synthigy git-credential`
+
+Answer git's credential requests with this profile's access token
+
+```
+synthigy git-credential <get|store|erase>
+```
+
+Examples:
+
+```
+  git config --global credential.https://box.example.com.helper "!synthigy --env /home/me/.synthigy/.env git-credential"
+  git clone https://box.example.com/git/team/demo.git
+```
+
 ### `synthigy schema`
 
 The schema snapshot XSQL editor tooling reads
@@ -413,6 +428,7 @@ Flags:
       --acme-url string      With --domain and no --cert: an ACME directory other than Let's Encrypt (staging, or your company's)
       --apps                 Set up this machine to run apps: the synthigy-apps user, its Podman socket and the egress filter (root)
       --apps-domain string   With --domain: the domain App hostnames live under, e.g. example.com for an engine at engine.example.com (default: the --domain name)
+      --apps-images string   With --apps or --domain on a new apps host: cap the Apps' image store at this size (default 10G); it grows, never shrinks (root)
       --apps-pool string     With --apps or --domain: make or grow the volume pool for Apps to this size, e.g. 2G, 6G or 12G; it never shrinks (root)
       --cert string          With --domain: the certificate chain (PEM) for the name and *.<apps domain>; without it certificates come from ACME
       --domain string        Make this machine a server for this name: a system service as user synthigy on ports 443 and 80, Podman and apps (root)
@@ -460,7 +476,7 @@ Examples:
   synthigy up --bundle postgres              # needs POSTGRES_* env; persists the choice
   synthigy up --version vX.Y.Z               # pin a release
   synthigy up --jar synthigy.jar             # local/airgap jar, no download
-  synthigy up --join                         # stay attached (systemd / launchd / container PID 1)
+  synthigy up --foreground                   # stay attached (systemd / launchd / container PID 1)
   synthigy --env .synthigy/customer1.env up  # replaces <instance-home>/.env, for running several instances
 ```
 
@@ -469,8 +485,8 @@ Flags:
 ```
       --bundle string    Bundle: sqlite | postgres | postgres-clickhouse — write-through to .env; missing and unset opens the wizard
       --force            Re-download every module even if cached (suspected corruption)
+      --foreground       Stay attached to this terminal instead of detaching — for process supervisors (systemd Type=simple, launchd, a container's PID 1), which need the process they started to keep running
       --jar string       Local bundle jar instead of a release download; airgap/custom builds
-      --join             Stay attached to this terminal instead of detaching — for process supervisors (systemd Type=simple, launchd, a container's PID 1), which need the process they started to keep running
       --version string   Release version to run (e.g. vX.Y.Z) (default "latest")
 ```
 

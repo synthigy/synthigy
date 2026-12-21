@@ -3662,32 +3662,60 @@
   [entity-id id]
   (contains? (readable-rows entity-id [id]) id))
 
+(def missing-record-ttl-ms 10000)
+
+(defonce record-entities (atom (cache/lru-cache-factory {} :threshold 100000)))
+
+(defn guarded-record-entities
+  "The RLS-enabled entity each of `ids` lives in, for those that exist in one of `guarded`."
+  [guarded ids]
+  (let [column (fn [row c] (some (fn [[k v]] (when (= c (name k)) v)) row))]
+    (into {}
+          (when (seq ids)
+            ;; at most 400 entities per statement: SQLite refuses a compound select over 500 terms
+            (for [part (partition-all 400 (map-indexed vector guarded))
+                  chunk (partition-all (chunk-rows-for (count part)) ids)
+                  row (sql/execute!
+                       (into [(str/join " union all "
+                                        (for [[i [_ {:keys [table]}]] part]
+                                          (str "select " i " as e, \"" (id/field) "\" as id from \"" table "\" where \""
+                                               (id/field) "\" in (" (str/join ", " (repeat (count chunk) \?)) ")")))]
+                             (mapcat (fn [_] (map id/coerce-arg chunk)) part))
+                       :raw)]
+              [(str (column row "id")) (key (nth guarded (column row "e")))])))))
+
+(defn unreadable-rows-of
+  "unreadable-rows over `rls`, every RLS-enabled entity: the record -> entity cache is shared, so it never depends on the caller."
+  [ids rls guarded?]
+  (let [now (System/currentTimeMillis)
+        known (let [c @record-entities]
+                (into {} (keep (fn [id]
+                                 (when-let [{:keys [entity at]} (cache/lookup c id)]
+                                   (when (or entity (< (- now at) missing-record-ttl-ms))
+                                     [id entity]))))
+                      ids))
+        asked (remove #(contains? known %) ids)
+        found (guarded-record-entities rls asked)]
+    (when (seq asked)
+      (swap! record-entities
+             (fn [c] (reduce (fn [c id] (cache/miss c id {:entity (found id) :at now})) c asked))))
+    (into #{}
+          (mapcat (fn [[entity-id existing]]
+                    (remove (into #{} (map str) (readable-rows entity-id (vec existing))) existing)))
+          (reduce (fn [m id]
+                    (let [entity-id (or (found id) (known id))]
+                      (cond-> m (guarded? entity-id) (update entity-id (fnil conj #{}) id))))
+                  {} ids))))
+
 (defn unreadable-rows
   "The `ids` that exist in an entity whose :read guards the bound principal fails."
   [ids]
-  (let [ids (into [] (comp (remove nil?) (distinct)) ids)
-        guarded (into [] (filter (fn [[entity-id {{:keys [enabled]} :rls}]]
-                                   (and enabled (rls-runtime/should-apply-guards? entity-id :read))))
-                      (deployed-schema))
-        column (fn [row c] (some (fn [[k v]] (when (= c (name k)) v)) row))
-        hits (reduce (fn [m row] (update m (column row "e") (fnil conj #{}) (str (column row "id"))))
-                     {}
-                     (when (seq ids)
-                       ;; at most 400 entities per statement: SQLite refuses a compound select over 500 terms
-                       (for [part (partition-all 400 (map-indexed vector guarded))
-                             chunk (partition-all (chunk-rows-for (count part)) ids)
-                             row (sql/execute!
-                                  (into [(str/join " union all "
-                                                   (for [[i [_ {:keys [table]}]] part]
-                                                     (str "select " i " as e, \"" (id/field) "\" as id from \"" table "\" where \""
-                                                          (id/field) "\" in (" (str/join ", " (repeat (count chunk) \?)) ")")))]
-                                        (mapcat (fn [_] (map id/coerce-arg chunk)) part))
-                                  :raw)]
-                         row)))]
-    (into #{}
-          (mapcat (fn [[i existing]]
-                    (remove (into #{} (map str) (readable-rows (key (nth guarded i)) (vec existing))) existing)))
-          hits)))
+  (let [ids (into [] (comp (remove nil?) (map str) (distinct)) ids)
+        rls (into [] (filter (fn [[_ {{:keys [enabled]} :rls}]] enabled)) (deployed-schema))
+        guarded? (into #{} (comp (map key) (filter #(rls-runtime/should-apply-guards? % :read))) rls)]
+    (if (empty? guarded?)
+      #{}
+      (unreadable-rows-of ids rls guarded?))))
 
 (defn rows-outside
   "The `ids` of `table` that fail `guard`; a guard evaluating to NULL fails it."

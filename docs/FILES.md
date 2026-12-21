@@ -50,7 +50,9 @@ bytes, or bytes nobody can find.
 
 ## Size
 
-The Enso and Jetty servers stream an upload to disk and set no limit. The
+The files module stores at most `SYNTHIGY_FILES_MAX_BYTES` per upload (2 GB unless set). A larger one is
+refused with `FILE_TOO_LARGE` (413): at once when its `Content-Length` says so, otherwise once that many
+bytes have arrived. The Enso and Jetty servers stream an upload to disk and set no limit of their own. The
 http-kit server holds each request body in memory, so it caps one request at
 25 MB and refuses a bigger one with a plain-text 413 before the files module sees it. A reverse proxy has a
 limit of its own (nginx `client_max_body_size`, see [Reverse proxy](PROXY.md));
@@ -395,6 +397,7 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 | `UNKNOWN_GRANTEE` | 400 | A share names a user or group that does not exist |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | A form-encoded body |
 | `RANGE_NOT_SATISFIABLE` | 416 | A range past the end of the file |
+| `FILE_TOO_LARGE` | 413 | An upload over `SYNTHIGY_FILES_MAX_BYTES` (2 GB unless set) |
 | `ZIP_TOO_LARGE` | 413 | A zip over 2 GB or 10 000 files |
 | `VERSION_EXPIRED` | 410 | A version, or bytes, no longer kept |
 | `AUDIT_UNAVAILABLE` | 503 | A write or version call while audit history is unavailable |

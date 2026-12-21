@@ -28,6 +28,8 @@ Where the instance lives and which engine runs.
 | `SYNTHIGY_SERVER_HOST` | `localhost` | Interface the engine binds. |
 | `SYNTHIGY_SERVER_PORT` | `7887` | Port the engine serves on. |
 | `SYNTHIGY_PORTAL_PORT` | `7888` | Port of the portal, always bound to 127.0.0.1. `0` takes any free port at each start (`synthigy portal` finds it); `env init` and a project's first `up` write `0`. |
+| `SYNTHIGY_GIT_SSH_PORT` |  | Port for git over SSH to the repositories this server hosts (Pro). Unset: git is served over HTTPS only. |
+| `SYNTHIGY_GIT_LOCATION` |  | ID of the Synthigy Portal record this server keeps git worktrees for: one per ref its installed robots pin, at that ref's commit, reported as Git Worktree records (Pro). Unset: no worktrees. |
 | `SYNTHIGY_IAM_ROOT_URL` |  | Public URL of this instance, e.g. `https://id.example.com`. Issuer of tokens and base of every login and redirect link — set it whenever the instance is reached by any other name than localhost. |
 | `SYNTHIGY_SERVER_ALLOWED_ORIGINS` |  | Extra browser origins allowed to call the API, comma separated ([CORS.md](CORS.md)). |
 | `SYNTHIGY_SERVER_TRUST_PROXY` |  | IPs or CIDRs of the reverse proxies in front of the engine, comma separated, e.g. `127.0.0.1/32,::1/128`. Only a request arriving from one of them has its `X-Forwarded-For`, `-Host` and `-Proto` believed ([PROXY.md](PROXY.md)). |
@@ -39,6 +41,7 @@ Where uploaded files keep their bytes ([FILES.md](FILES.md)). Every version of a
 | Variable | Default | Description |
 |---|---|---|
 | `SYNTHIGY_FILES_STORAGE` | `local` | `local` keeps files in `<home>/files/`. `s3` keeps them in an S3 bucket: AWS, SeaweedFS, MinIO or any S3-compatible store. |
+| `SYNTHIGY_FILES_MAX_BYTES` | `2147483648` | The largest file the engine stores, in bytes: a larger upload is refused with 413 `FILE_TOO_LARGE`. The portal refuses an App image archive over the same limit. |
 | `SYNTHIGY_FILES_S3_BUCKET` |  | Bucket name. Required for `s3`. |
 | `SYNTHIGY_FILES_S3_REGION` | `us-east-1` | Bucket region, e.g. `eu-central-1`. |
 | `SYNTHIGY_FILES_S3_ENDPOINT` |  | URL of an S3-compatible store, e.g. `http://seaweedfs:8333`. Unset: AWS. |

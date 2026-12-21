@@ -398,7 +398,16 @@ Branch on `error.code`; messages may change. An error with a `rule` carries
 Use `watch` in an SDK. Underneath, `GET /data/events` is a server-sent event stream
 of what changed, scoped by `POST /data/subscription/set`; the SDK re-runs your query
 on each event, so every refresh passes access rules again. Streams close after
-15 minutes and SDKs reconnect.
+15 minutes and SDKs reconnect. One set may watch at most 10,000 distinct records
+per session (your own, and each `acting_sid` separately); more refuses the whole set
+with `TOO_MANY_RECORDS`. One user may hold at most 32 open streams per client;
+opening one more closes that user's oldest stream, and its SDK reconnects.
+
+A stream that is never pinged is closed after 15 minutes. An SDK can instead
+`POST /data/subscription/ping?stream=<id>` about every 120 seconds (answer `200 {"ok": true}`,
+or `404 STREAM_NOT_FOUND` when the stream is gone, in which case it reconnects). A stream that
+pings has no 15-minute close; it is closed when 5 minutes pass without a ping, and every
+`/data/subscription/set` for it counts as a ping.
 
 A data item that carries `acting_sid` is checked when the set is applied, and the
 answer reports each session it changed: `{"ok": true, "sessions": {"<sid>": {"code": "SESSION_INACTIVE"}}}`

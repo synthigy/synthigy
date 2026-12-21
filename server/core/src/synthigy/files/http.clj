@@ -40,6 +40,7 @@
    [synthigy.log :as log]
    [synthigy.oauth.authentication :as auth]
    [synthigy.oauth.core :as oauth]
+   [synthigy.server.data :as data]
    [synthigy.server.negotiate :as negotiate])
   (:import
    [java.net URLConnection URLDecoder URLEncoder]
@@ -146,9 +147,27 @@
 (defn strip-etag [s]
   (some-> s str/trim (str/replace #"^W/" "") (str/replace #"^\"|\"$" "")))
 
+(defn max-upload-bytes
+  "SYNTHIGY_FILES_MAX_BYTES, the largest upload the engine stores; 2 GiB unless set."
+  []
+  (or (some-> (env/setting :synthigy-files-max-bytes) str str/trim parse-long (#(when (pos? %) %)))
+      (* 2 1024 1024 1024)))
+
+(defn too-large [limit]
+  (fail 413 "FILE_TOO_LARGE" (str "A file holds at most " limit " bytes (SYNTHIGY_FILES_MAX_BYTES)") {:max_bytes limit}))
+
 (defn spool-body-stream!
   [request]
-  {:spooled (storage/spool! (or (:body request) (java.io.ByteArrayInputStream. (byte-array 0))))})
+  (let [limit (max-upload-bytes)
+        declared (some-> (get-in request [:headers "content-length"]) str/trim parse-long)]
+    (if (and declared (> declared limit))
+      {:refusal (too-large limit)}
+      (try
+        {:spooled (storage/spool! (or (:body request) (java.io.ByteArrayInputStream. (byte-array 0))) limit)}
+        (catch clojure.lang.ExceptionInfo e
+          (if (= ::storage/too-large (:type (ex-data e)))
+            {:refusal (too-large limit)}
+            (throw e)))))))
 
 (defn form-encoded? [request]
   (some-> (get-in request [:headers "content-type"]) str/lower-case (str/starts-with? "application/x-www-form-urlencoded")))
@@ -511,7 +530,14 @@
 (defn json-body
   "The request's JSON object, {} when blank; throws a 400 problem for anything else."
   [request]
-  (let [raw (or (:raw-body request) (some-> (:body request) slurp))
+  (let [b (:body request)
+        raw (cond
+              (:raw-body request) (:raw-body request)
+              (string? b) b
+              b (let [bytes (.readNBytes ^java.io.InputStream b (inc data/max-json-body))]
+                  (when (> (alength bytes) data/max-json-body)
+                    (throw (ex-info "JSON body too large" {::problem [413 "BODY_TOO_LARGE" (str "A JSON body holds at most " data/max-json-body " bytes")]})))
+                  (String. bytes "UTF-8")))
         body (if (str/blank? raw)
                {}
                (try (json/read-str raw) (catch Exception _ ::malformed)))]

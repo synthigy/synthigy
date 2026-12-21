@@ -53,7 +53,9 @@
       (System/setProperty "jdk.virtualThreadScheduler.parallelism"
                           (str (max (.availableProcessors (Runtime/getRuntime)) (+ pool 8)))))))
 
-(defn -main [& [profile]]
+(defn launch
+  "Run the modules `profiles` names for `profile` (default \"full\"); exits 2 on an unknown profile, 1 on a failed start."
+  [profiles profile]
   (carriers!)
   (let [modules (profiles (or profile "full"))]
     (when-not modules
@@ -65,3 +67,6 @@
       (catch Throwable t
         (.printStackTrace t)
         (System/exit 1)))))
+
+(defn -main [& [profile]]
+  (launch profiles profile))

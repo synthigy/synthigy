@@ -190,6 +190,7 @@
      ["/history" :post #'history/handler]
 
      ["/data/subscription/set" :post (gated :synthigy/plug #'subscription/set-handler)]
+     ["/data/subscription/ping" :post (gated :synthigy/plug #'subscription/ping-handler)]
      ["/data/subscription/status" :get (gated :synthigy/plug #'subscription/status-handler)]
      ["/data/events" :get (gated :synthigy/plug sse-handler)]]))
 
@@ -210,6 +211,7 @@
      ["/lint" :post #'data/lint-handler]
      ["/compile" :post #'data/compile-handler]
      ["/data/subscription/set" :post (gated :synthigy/plug #'subscription/set-handler)]
+     ["/data/subscription/ping" :post (gated :synthigy/plug #'subscription/ping-handler)]
      ["/data/subscription/status" :get (gated :synthigy/plug #'subscription/status-handler)]
      ["/data/events" :get (gated :synthigy/plug sse-handler)]
      ["/history" :post (gated :synthigy/audit #'history/handler)]]))

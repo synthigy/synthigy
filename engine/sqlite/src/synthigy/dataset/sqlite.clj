@@ -505,23 +505,19 @@
         (def table table)
         (def old-constraints old-constraints))
     (cond-> (reduce into [] attributes')
-      (:name diff)
-      (into
-       [(format "alter table \"%s\" rename to \"%s\"" old-table table)])
-      ;; second arm is load-bearing: deactivation leaves the constraints config untouched
-      (or (-> diff :configuration :constraints)
+      (not= old-table table)
+      (conj (format "alter table \"%s\" rename to \"%s\"" old-table table))
+      ;; group-members arm is load-bearing: deactivation leaves the constraints config untouched
+      (or (not= old-table table)
+          (-> diff :configuration :constraints)
           (some #(group-members (id/extract %)) (:attributes diff)))
       (into
-       (reduce
-        (fn [statements idx]
-          (let [statements (conj statements
-                                 (format "drop index if exists \"%s\""
-                                         (unique-index-name table idx)))]
-            (cond-> statements
-              (seq (get new-unique idx))
-              (conj (unique-index-ddl entity table idx (get new-unique idx))))))
-        []
-        (range raw-groups)))))))
+       (concat
+        (map #(format "drop index if exists \"%s\"" %)
+             (if conn
+               (map :name (execute! conn ["select name from sqlite_master where type = 'index' and tbl_name = ? and name glob '*_eucg_[0-9]*'" old-table]))
+               (distinct (for [t [old-table table] idx (range raw-groups)] (unique-index-name t idx)))))
+        (keep-indexed #(unique-index-ddl entity table %1 %2) new-unique)))))))
 
 (defn transform-relation
   [tx {:keys [from to]
@@ -533,8 +529,6 @@
                                :from (pr-str from)
                                :to (pr-str to)}}
                        "Transforming relation")
-          from-diff (:from diff)
-          to-diff (:to diff)
           old-from (core/suppress from)
           old-to (core/suppress to)
           old-relation (core/suppress relation)
@@ -566,7 +560,7 @@
                        :new-table-name new-name
                        :sql sql}
                       e))))))
-      (when (:name to-diff)
+      (when (not= (entity->relation-field old-to) (entity->relation-field to))
         (let [o (entity->relation-field old-to)
               n (entity->relation-field to)
               sql (format
@@ -597,7 +591,7 @@
                        :new-column-name n
                        :sql sql}
                       e))))))
-      (when (:name from-diff)
+      (when (not= (entity->relation-field old-from) (entity->relation-field from))
         (let [o (entity->relation-field old-from)
               n (entity->relation-field from)
               sql (format

@@ -201,3 +201,9 @@
                    (dataset/reload)
                    (dataset.patch/restore-owner-groups! :iam/user pairs)
                    (iam-admin-browses-sessions!))))
+
+(patch/upgrade :synthigy/model
+               "0.90.7"
+               (log/info {:id ::deploying-0-90-7 :data {:action :deploying :subject :synthigy-model :version "0.90.7"}}
+                         "Deploying Synthigy model v0.90.7 (Dataset Version lock stamps)")
+               (dataset/deploy! (dataset/current-synthigy-version)))

@@ -14,6 +14,7 @@
    declarative interest and get matching envelopes via a per-subscriber channel + go-loop."
   (:require
     [clojure.core.async :as async]
+    [clojure.set :as set]
     [synthigy.log :as log]
     [synthigy.traffic :as traffic]))
 
@@ -144,6 +145,47 @@
           :entity   (if e-on? (matches-entity?   interest envelope) true)
           :relation (if r-on? (matches-relation? interest envelope) true))))))
 
+(defn route-keys
+  "The [kind xid] slots an interest is filed under; ::any holds subscribers no xid narrows."
+  [interest]
+  (let [{:keys [record-xids entity-xids relation-xids from-xids to-xids endpoint-xids]} interest
+        e-on? (entity-shape-active? interest)
+        r-on? (relation-shape-active? interest)
+        ends  (set/union (set from-xids) (set to-xids) (set endpoint-xids))]
+    (concat
+     (cond (seq record-xids) (map #(vector :record %) record-xids)
+           (seq entity-xids) (map #(vector :entity %) entity-xids)
+           (or e-on? (not r-on?)) [[:entity ::any]])
+     (cond (seq relation-xids) (map #(vector :relation %) relation-xids)
+           (seq ends) (map #(vector :endpoint %) ends)
+           (not e-on?) [[:relation ::any]]))))
+
+(defn reroute
+  "Puts sub under key (nil removes it) and moves key between the routes kept on the registry's metadata."
+  [registry key sub]
+  (let [old  (set (some-> (get registry key) :interest route-keys))
+        new  (set (some-> sub :interest route-keys))
+        drop (fn [routes [kind xid :as slot]]
+               (let [ks (disj (get-in routes slot) key)]
+                 (if (empty? ks) (update routes kind dissoc xid) (assoc-in routes slot ks))))
+        add  (fn [routes slot] (update-in routes slot (fnil conj #{}) key))
+        routes (as-> (meta registry) routes
+                 (reduce drop routes (remove new old))
+                 (reduce add routes (remove old new)))]
+    (with-meta (if sub (assoc registry key sub) (dissoc registry key)) routes)))
+
+(defn candidates
+  "Subscribers whose routes cover envelope's record, entity, relation or endpoints."
+  [registry envelope]
+  (let [routes (meta registry)
+        data   (-> envelope :delta :data)
+        slots  (case (envelope-track envelope)
+                 :entity   [[:record (:record-xid data)] [:entity (:entity-xid data)] [:entity ::any]]
+                 :relation [[:relation (:element envelope)] [:endpoint (:from-xid data)]
+                            [:endpoint (:to-xid data)] [:relation ::any]]
+                 nil)]
+    (keep registry (into #{} (mapcat #(get-in routes %)) slots))))
+
 (defn run-subscriber-loop!
   "Go-loop pulling envelopes off a subscriber's channel; handler exceptions are
    caught+logged."
@@ -167,23 +209,34 @@
          stop? (atom false)
          prior (get @registry key)]
      (when prior (close-subscriber! prior))
-     (swap! registry assoc key {:interest interest
-                                :handler  handler
-                                :ch       ch
-                                :stop?    stop?
-                                :on-drop  on-drop})
+     (locking registry
+       (swap! registry reroute key {:interest interest
+                                    :handler  handler
+                                    :ch       ch
+                                    :stop?    stop?
+                                    :on-drop  on-drop}))
      (run-subscriber-loop! key handler ch stop?)
      (schedule-reconcile!)
      key)))
 
+(defn subscribe-inline!
+  "Registers handler to run inside dispatch! itself: never blocks, nothing is buffered or dropped."
+  [key interest handler]
+  (when-let [prior (get @registry key)]
+    (close-subscriber! prior))
+  (locking registry (swap! registry reroute key {:interest interest :inline handler}))
+  (schedule-reconcile!)
+  key)
+
 (defn retune!
   "Atomically replaces only the interest under key — the lossless way to follow a moving interest."
   [key interest]
-  (let [[old _] (swap-vals! registry
+  (let [[old _] (locking registry
+                  (swap-vals! registry
                             (fn [r]
                               (if (contains? r key)
-                                (assoc-in r [key :interest] interest)
-                                r)))]
+                                (reroute r key (assoc (get r key) :interest interest))
+                                r))))]
     (when (contains? old key)
       (schedule-reconcile!)
       key)))
@@ -193,7 +246,7 @@
   [key]
   (when-let [sub (get @registry key)]
     (close-subscriber! sub)
-    (swap! registry dissoc key)
+    (locking registry (swap! registry reroute key nil))
     (schedule-reconcile!))
   nil)
 
@@ -207,19 +260,21 @@
    LOCAL fan-out only — producers go through publish!."
   [envelope]
   (let [matched (reduce
-                  (fn [matched {:keys [interest ch on-drop]}]
+                  (fn [matched {:keys [interest ch on-drop inline]}]
                     (try
                       (if (matches? interest envelope)
-                        (do (when-not (async/offer! ch envelope)
-                              (traffic/count! :deltas-dropped)
-                              ;; keep :topics #{:system} — without it this warn shows in no lens
-                              (log/warn {:id ::delta-dropped
-                                         :topics #{:system}
-                                         :data {:seq (:seq envelope)
-                                                :envelope-type (some-> envelope :delta :type)
-                                                :resync? (some? on-drop)}}
-                                        "Subscriber buffer full — delta dropped")
-                              (when on-drop (on-drop envelope)))
+                        (do (if inline
+                              (inline envelope)
+                              (when-not (async/offer! ch envelope)
+                                (traffic/count! :deltas-dropped)
+                                ;; keep :topics #{:system} — without it this warn shows in no lens
+                                (log/warn {:id ::delta-dropped
+                                           :topics #{:system}
+                                           :data {:seq (:seq envelope)
+                                                  :envelope-type (some-> envelope :delta :type)
+                                                  :resync? (some? on-drop)}}
+                                          "Subscriber buffer full — delta dropped")
+                                (when on-drop (on-drop envelope))))
                             (inc matched))
                         matched)
                       (catch Throwable e
@@ -229,7 +284,7 @@
                                     e)
                         matched)))
                   0
-                  (vals @registry))]
+                  (candidates @registry envelope))]
     (log/debug {:id ::delta-published
                 :data {:seq (:seq envelope)
                        :envelope-type (some-> envelope :delta :type)

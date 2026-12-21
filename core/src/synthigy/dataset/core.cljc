@@ -1546,17 +1546,9 @@
   (if (nil? rls-base)
     (project global target)
     (let [rls-base-model (if (instance? ERDModel rls-base) rls-base (:model rls-base))]
-      (as-> target projection
-        (reduce
-         (fn [m e]
-           (let [id (id/extract e)
-                 global-entity (get-entity global id)
-                 rls-base-entity (get-entity rls-base-model id)]
-             (set-entity m (project-entity-with-rls-base global-entity e rls-base-entity))))
-         projection
-         (get-entities projection))
-        (reduce
-         (fn [m r]
-           (set-relation m (project (get-relation global (id/extract r)) r)))
-         projection
-         (get-relations projection))))))
+      (reduce
+       (fn [m e]
+         (let [id (id/extract e)]
+           (set-entity m (project-entity-with-rls-base (get-entity global id) e (get-entity rls-base-model id)))))
+       (project global target)
+       (get-entities target)))))

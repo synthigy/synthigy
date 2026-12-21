@@ -62,8 +62,8 @@
   (write-body-to-stream [_ _response out]
     (try
       (.flush out)
-      (loop []
-        (let [[val port] (async/alts!! [stream-chan (async/timeout 20000)])]
+      (loop [keepalive (subscription/own-timeout 20000)]
+        (let [[val port] (async/alts!! [stream-chan keepalive])]
           (cond
             (and (nil? val) (= port stream-chan))
             nil
@@ -74,16 +74,17 @@
                   (.flush out)
                   true
                   (catch Exception _ false))
-              (recur)
+              (recur (subscription/own-timeout 20000))
               nil)
 
             :else
             (if (try
-                  (.write out (.getBytes ^String (subscription/format-sse val) "UTF-8"))
+                  (when-let [payload (subscription/take-sse stream-chan)]
+                    (.write out (.getBytes ^String payload "UTF-8")))
                   (.flush out)
                   true
                   (catch Exception _ false))
-              (recur)
+              (recur keepalive)
               nil))))
       (finally
         (subscription/destroy-event-stream identity-key stream-chan)
@@ -104,13 +105,13 @@
          :headers {"Content-Type" "application/json"
                    "WWW-Authenticate" (auth/challenge request)}
          :body (json/write-str {:error {:message "Unauthorized" :code "UNAUTHORIZED"}})}
-        (let [identity-key (subscription/request-identity request iam)
-              stream-chan (subscription/create-event-stream identity-key (subscription/request-stream request))]
+        (let [identity-key (subscription/request-identity request iam)]
+          (let [stream-chan (subscription/create-event-stream identity-key (subscription/request-stream request) (get-in iam [:claims :sid]))]
           {:status 200
            :headers {"Content-Type" "text/event-stream"
                      "Cache-Control" "no-cache"
                      "Connection" "keep-alive"}
-           :body (->SSEBody identity-key stream-chan)})))))
+           :body (->SSEBody identity-key stream-chan)}))))))
 
 (defn default-routes
   "Route table for the full server (`:synthigy/server`)."

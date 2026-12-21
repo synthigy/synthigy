@@ -377,12 +377,28 @@
        (filter (fn [[_col attr-xid]] (string? attr-xid)))
        (into (sorted-map))))
 
+(defn reference-tables
+  "{column table} of an entity's user/group/role columns, resolved against schema-entities by xid."
+  [entity schema-entities]
+  (into {}
+        (keep (fn [[col attr-xid]]
+                (when-let [table (some->> (get-in entity [:fields attr-xid :reference/entity]) str
+                                          (get schema-entities) :table)]
+                  [col table])))
+        (entity-user-fields entity)))
+
+(defn column-value
+  "SQL for a column in an emitted payload: a reference column ships the referenced row's xid, never its _eid."
+  [entity ref col]
+  ;; never unquote the column — reserved-word columns ("from") fail to parse in plpgsql
+  (if-let [table (get (:reference-tables entity) col)]
+    (format "(SELECT xid FROM \"%s\" WHERE _eid = %s.\"%s\")" table ref (name col))
+    (format "%s.\"%s\"" ref (name col))))
+
 (defn jsonb-build-pairs
-  [field-map ref]
+  [entity field-map ref]
   (->> field-map
-       (mapv (fn [[col attr-xid]]
-               ;; never unquote the column — reserved-word columns ("from") fail to parse in plpgsql
-               (format "'%s', %s.\"%s\"" attr-xid ref (name col))))
+       (mapv (fn [[col attr-xid]] (format "'%s', %s" attr-xid (column-value entity ref col))))
        (str/join ", ")))
 
 (defn attribute-when-distinct
@@ -390,7 +406,7 @@
   [field-map old-ref new-ref]
   (->> field-map
        (map (fn [[col _attr-xid]]
-              ;; never unquote — see jsonb-build-pairs
+              ;; never unquote — see column-value
               (format "%s.\"%s\" IS DISTINCT FROM %s.\"%s\""
                       old-ref (name col) new-ref (name col))))
        (str/join " OR ")))
@@ -399,8 +415,8 @@
   "Per-entity STATEMENT-level emit fn DDL; `audit?` is frozen into every payload at enqueue time."
   [entity-xid entity audit?]
   (let [fields  (entity-user-fields entity)
-        n-pairs (jsonb-build-pairs fields "n")
-        o-pairs (jsonb-build-pairs fields "o")
+        n-pairs (jsonb-build-pairs entity fields "n")
+        o-pairs (jsonb-build-pairs entity fields "o")
         changed (attribute-when-distinct fields "o" "n")
         al      (if audit? "true" "false")
         al-update (if (and audit? (:lock entity))
@@ -505,7 +521,7 @@
                     :via-client (:via_client data)
                     :request  (:request_id data)
                     :scope    (id/coerce-stored-id (:scope_xid data))
-                    :txid     (:txid data)}}}))
+                    :txid     (some-> (:txid data) str)}}}))
 
 (defn entity-envelope [ts payload]
   (let [data       (read-str (.getValue ^org.postgresql.util.PGobject payload))
@@ -521,7 +537,7 @@
                     :via-client (:via_client data)
                     :request    (:request_id data)
                     :scope      (id/coerce-stored-id (:scope_xid data))
-                    :txid       (:txid data)
+                    :txid       (some-> (:txid data) str)
                     :before     (values/canonical-values entity-xid (:before data) false)
                     :after      (values/canonical-values entity-xid (:after data) false)}}}))
 
@@ -819,6 +835,8 @@
                                                :else nil)
                           :when (and (:table entity) (seq (entity-user-fields entity)))]
                       [(str entity-id) entity])
+          by-xid    (into {} (map (fn [[id e]] [(str id) e])) schema-entities)
+          entities  (map (fn [[xid entity]] [xid (assoc entity :reference-tables (reference-tables entity by-xid))]) entities)
           functions (into {}
                           (map (fn [[xid entity]]
                                  [(entity-emit-fn-name xid)

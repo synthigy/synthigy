@@ -74,10 +74,10 @@
          :headers {"Content-Type" "application/json"
                    "WWW-Authenticate" (auth/challenge request)}
          :body (json/write-str {:error {:message "Unauthorized" :code "UNAUTHORIZED"}})}
-        (let [identity-key (subscription/request-identity request iam)
-              stream-chan  (subscription/create-event-stream identity-key (subscription/request-stream request))
+        (let [identity-key (subscription/request-identity request iam)]
+          (let [stream-chan  (subscription/create-event-stream identity-key (subscription/request-stream request) (get-in iam [:claims :sid]))
               started-ms   (System/currentTimeMillis)
-              events-sent  (java.util.concurrent.atomic.AtomicLong. 0)
+              flushes-sent (java.util.concurrent.atomic.AtomicLong. 0)
               bytes-sent   (java.util.concurrent.atomic.AtomicLong. 0)]
           (httpkit/as-channel request
                               {:on-open
@@ -94,11 +94,9 @@
                                                               "Connection" "keep-alive"}
                                                              origin)}
                                                   false))
-                                 (async/go-loop []
+                                 (async/go-loop [keepalive (subscription/own-timeout 20000)]
                                    (when (httpkit/open? ch)
-                                     (let [[val port] (async/alts!
-                                                       [stream-chan
-                                                        (async/timeout 20000)])]
+                                     (let [[val port] (async/alts! [stream-chan keepalive])]
                                        (cond
                                          (and (nil? val) (= port stream-chan))
                                          (when (httpkit/open? ch)
@@ -106,33 +104,32 @@
 
                                          (not= port stream-chan)
                                          (do (httpkit/send! ch subscription/keepalive-msg false)
-                                             (recur))
+                                             (recur (subscription/own-timeout 20000)))
 
                                          :else
-                                         (let [payload (subscription/format-sse val)
-                                               n       (count payload)]
-                                           (httpkit/send! ch payload false)
-                                           (.incrementAndGet events-sent)
-                                           (.addAndGet bytes-sent (long n))
-                                           (log/debug {:id ::sse-event-sent
-                                                       :data {:identity-key identity-key
-                                                              :event-type   (:event val)
-                                                              :event-bytes  n}}
-                                                      "SSE event sent")
-                                           (recur)))))))
+                                         (do (when-let [payload (subscription/take-sse stream-chan)]
+                                               (let [n (count payload)]
+                                                 (httpkit/send! ch payload false)
+                                                 (.incrementAndGet flushes-sent)
+                                                 (.addAndGet bytes-sent (long n))
+                                                 (log/debug {:id ::sse-event-sent
+                                                             :data {:identity-key identity-key
+                                                                    :event-bytes  n}}
+                                                            "SSE event sent")))
+                                             (recur keepalive)))))))
 
                                :on-close
                                (fn [_ch _status]
-                                 (let [total-events (.get events-sent)
+                                 (let [total-flushes (.get flushes-sent)
                                        total-bytes  (.get bytes-sent)
                                        duration-ms  (- (System/currentTimeMillis) started-ms)]
                                    (log/debug {:id ::sse-connection-stats
                                               :data {:identity-key identity-key
                                                      :duration-ms  duration-ms
-                                                     :events-sent  total-events
+                                                     :flushes-sent total-flushes
                                                      :bytes-sent   total-bytes}}
                                              "SSE connection closed"))
-                                 (subscription/destroy-event-stream identity-key stream-chan))}))))))
+                                 (subscription/destroy-event-stream identity-key stream-chan))})))))))
 
 (defn default-routes
   "Route table for the full server (`:synthigy/server`)."

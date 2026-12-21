@@ -17,7 +17,9 @@
     [next.jdbc.result-set]
     [patcho.patch :as patch]
     [synthigy.dataset :as dataset]
+    [synthigy.dataset.core :as core]
     [synthigy.dataset.sqlite.collation :as collation]
+    [synthigy.dataset.sql.naming :as naming]
     [synthigy.dataset.sql.query :as sql-query]
     [synthigy.plug.sqlite :as plug]
     [synthigy.db :refer [*db*]]
@@ -196,4 +198,51 @@
                    (catch Throwable e
                      (log/error! {:id ::v170-failed
                                   :data {:action :upgrading :subject :dataset-features :version "1.7.0"}} e)
+                     (throw e)))))
+
+(defn rows [tx sql-params]
+  (jdbc/execute! tx sql-params {:builder-fn next.jdbc.result-set/as-unqualified-lower-maps}))
+
+(defn rebuild-misplaced-unique-indexes!
+  "Rebuilds, from `model`, the unique groups of every table holding a `_eucg_` index named for another table."
+  [tx model]
+  (let [misplaced (rows tx ["select name, tbl_name from sqlite_master where type = 'index' and name glob '*_eucg_[0-9]*' and substr(name, 1, length(tbl_name) + 6) <> tbl_name || '_eucg_'"])
+        tables (set (map :tbl_name misplaced))
+        entities (into {} (map (juxt naming/entity->table-name identity)) (core/get-entities model))
+        index-ddl (requiring-resolve 'synthigy.dataset.sqlite/unique-index-ddl)
+        skipped (into (sorted-set) (remove entities) tables)
+        tables (remove skipped tables)]
+    (when (seq skipped)
+      (log/warn {:id ::v192-table-without-entity
+                 :data {:action :upgrading :subject :dataset-features :version "1.9.2" :tables (vec skipped)}}
+                "Tables with misplaced unique-group indexes but no entity in the model; their indexes are kept"))
+    (doseq [table tables
+            {nm :name} (rows tx ["select name from sqlite_master where type = 'index' and tbl_name = ? and name glob '*_eucg_[0-9]*'" table])]
+      (jdbc/execute-one! tx [(format "drop index \"%s\"" nm)]))
+    (doseq [table tables
+            :let [entity (entities table)]
+            sql (keep-indexed #(index-ddl entity table %1 %2) (core/unique-constraints-indexed entity))]
+      (try
+        (jdbc/execute-one! tx [sql])
+        (catch Exception e
+          (log/error! {:id ::v192-unique-index-failed
+                       :msg "Unique group no longer holds for the table's rows; index not created"
+                       :data {:action :upgrading :subject :dataset-features :version "1.9.2" :table table :sql sql}}
+                      e))))
+    {:dropped (into [] (comp (remove (comp skipped :tbl_name)) (map :name)) misplaced)
+     :tables (vec (sort tables))
+     :skipped (vec skipped)}))
+
+(patch/upgrade :synthigy/dataset
+               "1.9.2"
+               (when (instance? synthigy.db.SQLite *db*)
+                 (try
+                   (let [result (jdbc/with-transaction [tx (:datasource *db*)]
+                                  (rebuild-misplaced-unique-indexes! tx (dataset/deployed-model)))]
+                     (log/info {:id ::v192-complete
+                                :data (merge {:action :upgraded :subject :dataset-features :version "1.9.2"} result)}
+                               "Unique-group indexes left by renames rebuilt (SQLite)"))
+                   (catch Throwable e
+                     (log/error! {:id ::v192-failed
+                                  :data {:action :upgrading :subject :dataset-features :version "1.9.2"}} e)
                      (throw e)))))
